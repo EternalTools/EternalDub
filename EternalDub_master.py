@@ -52,7 +52,7 @@ import detectar_atraso as da
 import EternalDub_musica as musica
 import EternalDub_camadas as cam
 
-VERSAO_MASTER = "1.7.0"
+VERSAO_MASTER = "1.8.2"
 
 _KW = da._KW                       # sem janela preta no Windows
 SEM_PERDAS = ("flac", "alac", "ape", "wavpack", "tta", "tak", "pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be",
@@ -355,8 +355,12 @@ class TocadorMusica:
         self.C, self.sr = int(pcm.shape[1]), int(sr)
         self.atempo = float(atempo or 1.0)
         self.fita = fita
-        self.exato = abs(self.atempo - 1.0) <= 1e-12 and fita is None
+        # 1.8: um pedaco pode ter a velocidade dele (4o elemento: um album com faixas de fontes diferentes). Os
+        # pedacos na velocidade 1 continuam copia exata; os outros sao reamostrados.
+        vels = [musica.vel_do_pedaco(p, self.atempo)[3] for p in pedacos] or [self.atempo]
+        self.exato = all(abs(v - 1.0) <= 1e-12 for v in vels) and fita is None
         self.inteiro = pcm.dtype.kind == "i"
+        self.escala = 1.0 if not self.inteiro else (32768.0 if pcm.dtype.itemsize == 2 else 8388608.0)
         self.N = int(round(limite_s * self.sr)) if limite_s else None
         self.F = max(1, int(round(transicao_s * self.sr)))
         f = (np.arange(self.F, dtype=np.float64) + 0.5) / self.F
@@ -365,9 +369,8 @@ class TocadorMusica:
         if not self.exato:
             subida = max(0.0, float(np.max(np.diff(fita.d))) / fita.passo) if fita is not None and len(fita.d) > 1 \
                 else 0.0
-            taxa = self.atempo * (1.0 + subida)                # leitura mais rapida que 1: corta os agudos que dobrariam
-            escala = 1.0 if not self.inteiro else (32768.0 if pcm.dtype.itemsize == 2 else 8388608.0)
-            self.R = _SincNaMemoria(pcm, min(1.0, 1.0 / taxa) if taxa > 1.001 else 1.0, escala, self.alta)
+            taxa = max(vels) * (1.0 + subida)                  # leitura mais rapida que 1: corta os agudos que dobrariam
+            self.R = _SincNaMemoria(pcm, min(1.0, 1.0 / taxa) if taxa > 1.001 else 1.0, self.escala, self.alta)
         self._planejar(pedacos)
 
     # ---- onde cada amostra de saida esta na master
@@ -376,35 +379,37 @@ class TocadorMusica:
         t = np.asarray(n, dtype=np.float64) / self.sr
         if self.fita is not None:
             t = t + self.fita(t)
-        return (p["di"] + (t - p["fi"]) * self.atempo) * self.sr
+        return (p["di"] + (t - p["fi"]) * p["at"]) * self.sr
 
     def _planejar(self, pedacos):
-        sr, F, fonte = self.sr, self.F, len(self.x)
+        sr, fonte = self.sr, len(self.x)
         P = []
-        for fi, ff, di in sorted(pedacos, key=lambda v: v[0]):
+        for ped in sorted(pedacos, key=lambda v: v[0]):
+            fi, ff, di, at = musica.vel_do_pedaco(ped, self.atempo)
             o0, o1 = int(round(fi * sr)), int(round(min(ff, 1e7) * sr))
             if self.N is not None:
                 o1 = min(o1, self.N)
             if o1 > o0:
                 P.append({"fi": float(fi), "di": float(di), "o0": o0, "o1": o1, "i0": int(round(di * sr)),
-                          "aberto": ff >= 1e6})
+                          "aberto": ff >= 1e6, "at": at,
+                          "ex": abs(at - 1.0) <= 1e-12 and self.fita is None})
         for k, p in enumerate(P):
             ant = P[k - 1] if k > 0 else None
             p["emenda_antes"] = ant is not None and ant["o1"] == p["o0"]
             p["emenda_depois"] = k + 1 < len(P) and P[k + 1]["o0"] == p["o1"]
         for k, p in enumerate(P):
             do_comeco = p["i0"] <= 0                           # o pedaco comeca na primeira amostra da master
-            if do_comeco and not p["emenda_antes"] and not self.exato:
+            if do_comeco and not p["emenda_antes"] and not p["ex"]:
                 # com a curva da fita o comeco de verdade pode cair um pouco antes: a master aparece inteira
                 piso = max(0, P[k - 1]["o1"] if k > 0 else 0)
                 p["o0"] = max(piso, p["o0"] - int(MARGEM_S * sr))
             # ate onde a master vai por este pedaco (a saida em que ela acaba)
-            if self.exato:
+            if p["ex"]:
                 fim_fonte = p["o0"] + (fonte - p["i0"])
             else:
                 fim_fonte = self._fim_da_fonte(p)
             limite = P[k + 1]["o0"] if k + 1 < len(P) else (self.N if self.N is not None else fim_fonte)
-            ate_o_fim = fim_fonte <= p["o1"] + (int(MARGEM_S * sr) if not self.exato else 0) or p["aberto"]
+            ate_o_fim = fim_fonte <= p["o1"] + (int(MARGEM_S * sr) if not p["ex"] else 0) or p["aberto"]
             if ate_o_fim and not p["emenda_depois"]:
                 p["o1"] = max(p["o0"], min(fim_fonte, limite))  # vai ate a ultima amostra da master (ou o limite)
             p["sobe"] = not do_comeco and not p["emenda_antes"]
@@ -422,7 +427,7 @@ class TocadorMusica:
         """A primeira amostra de saida em que a master ja acabou (pelo pedaco `p`), com a curva da fita."""
         alvo = float(len(self.x))
         a = p["o0"]
-        b = a + int((alvo - min(alvo, max(0.0, self._pos(p, [a])[0]))) / self.atempo * 1.05) + self.sr
+        b = a + int((alvo - min(alvo, max(0.0, self._pos(p, [a])[0]))) / p["at"] * 1.05) + self.sr
         if self._pos(p, [b])[0] < alvo:
             return b
         while b - a > 1:
@@ -435,14 +440,20 @@ class TocadorMusica:
 
     # ---- as amostras
     def _fonte(self, p, a, b):
-        """Amostras da master para a saida [a, b) pelo pedaco `p` (zeros fora dela). Inteiros no modo exato."""
-        if self.exato:
+        """
+        Amostras da master para a saida [a, b) pelo pedaco `p` (zeros fora dela). Inteiros no modo exato. 1.8: um pedaco
+        na velocidade 1 num album com outros reamostrados continua copia exata (em ponto flutuante: inteiro / escala,
+        que volta exato ao ser gravado em 24 bits).
+        """
+        if p["ex"]:
             i_a, i_b = p["i0"] + (a - p["o0"]), p["i0"] + (b - p["o0"])
             y = np.zeros((b - a, self.C), self.x.dtype)
             lo, hi = max(i_a, 0), min(i_b, len(self.x))
             if hi > lo:
                 y[lo - i_a:hi - i_a] = self.x[lo:hi]
-            return y
+            if self.exato:
+                return y
+            return y.astype(np.float64 if self.alta else np.float32) / self.escala
         return self.R.gerar(self._pos(p, np.arange(a, b)))
 
     def _ganho(self, p, a, b):
@@ -525,10 +536,15 @@ class TocadorMusica:
             out.append((t, total))
         return [(a, min(b, total)) for a, b in out if min(b, total) > a]
 
-    def contagem(self):
-        """(amostras copiadas da master sem nenhuma alteracao, amostras de transicao) no arquivo inteiro (modo exato)."""
+    def contagem(self, so_exatos=False):
+        """
+        (amostras copiadas da master sem nenhuma alteracao, amostras de transicao) no arquivo inteiro (modo exato).
+        so_exatos (1.8): so os pedacos na velocidade 1 (um album com faixas reamostradas).
+        """
         iguais = trans = 0
         for p in self.P:
+            if so_exatos and not p["ex"]:
+                continue
             fim = min(p["o1"], self.total)
             if fim <= p["o0"]:
                 continue
@@ -594,13 +610,23 @@ def md5_do_audio(caminho, bits, ferr, cancelar=None):
     return hashlib.md5(dados).hexdigest()
 
 
-def cabe_na_memoria(caminho, pos, ferr, dur_s=0.0):
-    """A montagem pela memoria serve para esta faixa? (ate CANAIS_MAX canais e DUR_MAX_S de duracao)"""
+ALBUM_DUR_MAX_S = 4 * 3600.0       # 1.8: um album (show inteiro) vai pela memoria ate 4 h ...
+ALBUM_BYTES_MAX = 3 * 1024 ** 3    # ... se a master inteira couber em 3 GB (16 bits: 2 bytes; 24 bits: 4 por amostra)
+
+
+def cabe_na_memoria(caminho, pos, ferr, dur_s=0.0, album=False):
+    """
+    A montagem pela memoria serve para esta faixa? (ate CANAIS_MAX canais e DUR_MAX_S de duracao). 1.8: um album
+    (cada faixa com a velocidade dela so e montado aqui) vai ate ALBUM_DUR_MAX_S, se couber em ALBUM_BYTES_MAX.
+    """
     try:
         info = sondar_faixa(caminho, pos, ferr)
     except RuntimeError:
         return False
     dur = dur_s or (info["esperadas"] / float(info["sr"]) if info["esperadas"] else 0.0)
+    if album:
+        bytes_ = dur * info["sr"] * info["canais"] * (2 if 0 < info["bits"] <= 16 else 4)
+        return info["canais"] <= CANAIS_MAX and dur <= ALBUM_DUR_MAX_S and bytes_ <= ALBUM_BYTES_MAX
     return info["canais"] <= CANAIS_MAX and dur <= DUR_MAX_S
 
 
@@ -865,7 +891,7 @@ def montar_musica(src, idx, pedacos, atempo, saida, ferr, prog=None, cancelar=No
                     os.remove(saida)
                 except OSError:
                     pass
-    iguais, trans = toc.contagem() if copia else (0, 0)
+    iguais, trans = toc.contagem() if copia else (toc.contagem(so_exatos=True) if m.exata else (0, 0))
     if rel_v is not None:
         rel_v = dict(rel_v, preenchidas=int(so_video), misturadas=int(max(0, mexidas_v - so_video)),
                      sr=int(m.sr))

@@ -502,7 +502,7 @@ class TestJanelaPergunta(Caso):
                                                     "idioma_no_clipe": True})
         d = j.dubs[0]
         self.assertFalse(j.caixa_camadas.isHidden())
-        self.assertIn("ainda não foi comparado", j.lbl_camadas.text())
+        self.assertIn("ainda não foi comparado", j.lbl_camadas.toolTip())
         j.acao_detectar()
         self.assertTrue(self.esperar(lambda: not j._ocupado() and not j._fila and (d.pontas_sinc or d.status)))
         saida = self.gerar("com_camada.mkv")
@@ -512,7 +512,7 @@ class TestJanelaPergunta(Caso):
         registro = j.txt_log.toPlainText()
         self.assertIn("Camadas de", registro)
         self.assertIn("camada de", registro)
-        self.assertIn("Por cima da master", j.lbl_camadas.text())
+        self.assertIn("Por cima da master", j.lbl_camadas.toolTip())
         self.assertTrue(os.path.isfile(saida))
         self.assertEqual(self.erros, [])
         # de novo: as escolhas continuam valendo, nada e perguntado

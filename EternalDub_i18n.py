@@ -23,7 +23,7 @@ import os
 import sys
 from pathlib import Path
 
-VERSAO_IDIOMAS = "1.7.0"
+VERSAO_IDIOMAS = "1.8.2"
 
 NOME_PT = "Português (Brasil)"
 _atual = "pt"

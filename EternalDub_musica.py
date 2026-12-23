@@ -34,7 +34,7 @@ import re
 
 import numpy as np
 
-VERSAO_MUSICA = "1.7.0"
+VERSAO_MUSICA = "1.8.2"
 
 FORMAS = ("lin", "cos", "exp")     # linear, cosseno (suave nas pontas) e exponencial (reta em dB, ate -60 dB)
 NOMES_FORMAS = {"lin": "linear", "cos": "cosseno", "exp": "exponencial"}
@@ -165,10 +165,49 @@ def _banda(x, sr, f0=80.0, f1=1000.0):
     n = len(x)
     if n == 0:
         return np.zeros(0, np.float32)
+    if n > BANDA_BLOCO + 2 * BANDA_MARGEM:
+        return _banda_em_blocos(x, sr, f0, f1)
     X = np.fft.rfft(np.asarray(x, dtype=np.float64), n)
     f = np.fft.rfftfreq(n, 1.0 / sr)
     X *= (1.0 - np.exp(-(f / f0) ** 2)) * np.exp(-(f / f1) ** 2)
     return np.fft.irfft(X, n).astype(np.float32)
+
+
+# 1.8.1: um audio longo (um show de 96 min a 8 kHz: 46 milhoes de amostras) numa FFT so pedia gigabytes de uma vez
+# (MemoryError no Windows). O filtro tem bordas gaussianas: a resposta ao impulso dele morre em poucos ms, entao
+# blocos com 1 s de sobra de cada lado dao o mesmo resultado (diferenca da ordem do arredondamento).
+BANDA_BLOCO = 1 << 20            # amostras uteis por bloco (131 s a 8 kHz)
+BANDA_MARGEM = 1 << 13           # sobra de cada lado (1 s a 8 kHz; a resposta do filtro e de ~10 ms)
+
+
+def _banda_em_blocos(x, sr, f0=80.0, f1=1000.0):
+    """_banda() em blocos de BANDA_BLOCO com BANDA_MARGEM de sobra de cada lado (veja acima)."""
+    n = len(x)
+    y = np.empty(n, np.float32)
+    L = BANDA_BLOCO + 2 * BANDA_MARGEM
+    f = np.fft.rfftfreq(L, 1.0 / sr)
+    H = (1.0 - np.exp(-(f / f0) ** 2)) * np.exp(-(f / f1) ** 2)
+    for i in range(0, n, BANDA_BLOCO):
+        a, b = max(0, i - BANDA_MARGEM), min(n, i + BANDA_BLOCO + BANDA_MARGEM)
+        bloco = np.zeros(L, np.float64)
+        bloco[:b - a] = x[a:b]
+        z = np.fft.irfft(np.fft.rfft(bloco) * H, L)
+        j = min(n, i + BANDA_BLOCO)
+        y[i:j] = z[i - a:j - a]
+    return y
+
+
+def vel_do_pedaco(p, atempo):
+    """
+    1.8: (ini_filme, fim_filme, ini_dub, atempo) de um pedaco. Um pedaco pode trazer a PROPRIA velocidade no 4o
+    elemento (um album: cada faixa do disco pode ter vindo de uma fonte em outra velocidade); sem ele, a da faixa.
+    """
+    return float(p[0]), float(p[1]), float(p[2]), float(p[3]) if len(p) > 3 and p[3] else float(atempo or 1.0)
+
+
+def velocidades_por_pedaco(pedacos):
+    """1.8: algum pedaco tem velocidade propria?"""
+    return any(len(p) > 3 and p[3] for p in pedacos or ())
 
 
 def musica_na_linha_do_clipe(mus, pedacos, atempo, n, sr=SR_ANALISE, deriva=None):
@@ -176,14 +215,16 @@ def musica_na_linha_do_clipe(mus, pedacos, atempo, n, sr=SR_ANALISE, deriva=None
     A musica (tempo original) posta na linha do tempo do clipe pelos pedacos [[ini_filme, fim_filme, ini_dub], ...]
     (ini_dub no tempo original; tempo_dub = ini_dub + (t - ini_filme) * atempo). Devolve (audio, onde_ha_musica).
       deriva: CurvaFita (ou None): a variacao da fita, somada ao tempo do clipe (t -> t + deriva(t)).
+    1.8: um pedaco com 4o elemento usa a velocidade dele (vel_do_pedaco).
     """
     t = np.arange(n, dtype=np.float64) / sr
     if deriva is not None:
         t = t + deriva(t)
     u = np.full(n, np.nan)
-    for fi, ff, di in pedacos:
+    for p in pedacos:
+        fi, ff, di, at = vel_do_pedaco(p, atempo)
         dentro = (t >= fi) & (t < ff)
-        u[dentro] = di + (t[dentro] - fi) * float(atempo or 1.0)
+        u[dentro] = di + (t[dentro] - fi) * at
     pos = u * sr
     ok = np.isfinite(pos) & (pos >= 0) & (pos < len(mus) - 1)
     y = np.zeros(n, np.float32)

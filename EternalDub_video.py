@@ -38,7 +38,7 @@ import numpy as np
 
 from EternalDub_i18n import tr
 
-VERSAO_VIDEO = "1.7.0"
+VERSAO_VIDEO = "1.8.2"
 
 MINIATURA = (12, 16)       # linhas x colunas das miniaturas
 LADO = 64                  # o FFmpeg entrega 64x48 em cinza (depois as tarjas saem e vira 16x12)

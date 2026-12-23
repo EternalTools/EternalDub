@@ -618,7 +618,7 @@ class TestJanela(unittest.TestCase):
         self.assertEqual(dlg.ed_trad.toPlainText(), "Pelos poderes\nde Grayskull!")
         dlg.tab.cellWidget(2, dlg.COL_INC).findChild(gui.QCheckBox).setChecked(False)   # tira a de 28 s
         dlg.tab.cellWidget(3, dlg.COL_INC).findChild(gui.QCheckBox).setChecked(True)    # poe a de 31,8 s
-        self.assertIn("2 de 3", dlg.lbl_conta.text())
+        self.assertIn("2 de 3", dlg.lbl_conta.toolTip())
         e = dlg.estado()
         self.assertEqual(e["fonte"]["codec"], L.CODEC_PGS)
         self.assertEqual(e["idioma"], "por")
@@ -641,7 +641,7 @@ class TestJanela(unittest.TestCase):
                    "atraso_ms": 0, "rotulo": "VobSub", "forcada": False, "suportada": False}]
         dlg = self.editor(self.dub(), fontes)
         self.assertIsNone(dlg.tipo)
-        self.assertIn("VobSub", dlg.lbl_estado.text())
+        self.assertIn("VobSub", dlg.lbl_estado.toolTip())
         self.assertFalse(dlg.bb.button(gui.QDialogButtonBox.StandardButton.Save).isEnabled())
         dlg.done(0)
 
@@ -670,7 +670,7 @@ class TestJanela(unittest.TestCase):
             self.assertFalse(orig.forcada)
             self.assertEqual(j.padrao_legenda, ("leg", trad))
             self.assertIn(("leg", trad), j.ordem)
-            self.assertIn("Legenda desses trechos", j.lbl_preservar.text())
+            self.assertIn("Legenda desses trechos", j.lbl_preservar.toolTip())
             # sem a faixa do original: ela sai da lista; a traducao continua (e continua padrao)
             d.legenda_trechos["original"] = False
             j._aplicar_legenda_trechos(d, dlg.itens, dlg.tipo, dlg.conj)

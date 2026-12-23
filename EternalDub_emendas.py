@@ -30,7 +30,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-VERSAO_EMENDAS = "1.7.0"
+VERSAO_EMENDAS = "1.8.2"
 
 MIN_TRECHO = 0.05        # s: menor trecho permitido entre duas emendas
 MIN_QUANTIA = 0.001      # s: quantia menor que isto = emenda sem efeito
@@ -53,6 +53,7 @@ class Emenda:
     t: float                 # tempo do filme em que o trecho anterior termina
     silencio: float = 0.0    # silencio inserido logo depois (tempo do filme)
     remocao: float = 0.0     # pedaco da dublagem que sai (tempo do filme, ja esticado)
+    vel: float = 0.0         # 1.8: velocidade propria do trecho DEPOIS desta emenda (0 = a do mapa; album)
 
     @property
     def quantia(self):
@@ -87,22 +88,44 @@ class MapaEditavel:
         self.dur_filme = float(dur_filme) if dur_filme else None
         self.dur_dub = float(dur_dub) if dur_dub else None
         self._original = None            # pedacos como entraram (devolvidos enquanto nada for editado)
+        self.vel0 = 0.0                  # 1.8: velocidade propria do 1o trecho (0 = self.atempo)
+
+    # ------------------------------------------------------------ 1.8: velocidade de cada trecho
+    def vel_do_trecho(self, k):
+        """
+        Velocidade do trecho k. Um album (1.8) traz a velocidade de cada pedaco (cada faixa pode ter vindo de uma
+        fonte em outra velocidade): o tempo "esticado" de cada trecho usa a velocidade DELE. Sem isso, self.atempo.
+        """
+        v = self.vel0 if k == 0 else self.emendas[k - 1].vel
+        return v or self.atempo
+
+    def por_pedaco(self):
+        """Algum trecho tem velocidade propria? (os pedacos devolvidos levam a velocidade no 4o elemento)"""
+        return bool(self.vel0) or any(e.vel for e in self.emendas)
 
     # ------------------------------------------------------------ construcao
     @classmethod
     def de_trechos(cls, trechos, atempo=1.0, dur_filme=None, dur_dub=None):
-        """Modelo a partir de Dublagem.trechos ([[ini_filme, fim_filme, ini_dub], ...])."""
+        """
+        Modelo a partir de Dublagem.trechos ([[ini_filme, fim_filme, ini_dub], ...]). 1.8: um pedaco com 4o
+        elemento (velocidade propria, album) guarda essa velocidade no trecho dele.
+        """
         atempo = float(atempo or 1.0)
-        r = 1.0 / atempo
-        P = sorted(([float(a), float(b), float(c) * r] for a, b, c in trechos), key=lambda x: x[0])
+        P = []
+        for t in trechos:
+            v = float(t[3]) if len(t) > 3 and t[3] else 0.0
+            P.append([float(t[0]), float(t[1]), float(t[2]) / (v or atempo), v])
+        P.sort(key=lambda x: x[0])
         if not P:
             raise ValueError("sem trechos")
         emendas = []
-        for (fi, ff, ui), (fi2, _, ui2) in zip(P, P[1:]):
+        for (fi, ff, ui, _), (fi2, _, ui2, v2) in zip(P, P[1:]):
             # o mapa guarda 4 casas decimais: diferencas menores que 0,1 ms sao so arredondamento
-            emendas.append(Emenda(t=ff, silencio=_limpar(fi2 - ff), remocao=_limpar(ui2 - (ui + ff - fi))))
+            emendas.append(Emenda(t=ff, silencio=_limpar(fi2 - ff), remocao=_limpar(ui2 - (ui + ff - fi)), vel=v2))
         m = cls(atempo, P[0][0], P[0][2], P[-1][1], emendas, dur_filme, dur_dub)
-        m._original = [[round(a, ARRED), round(b, ARRED), round(c, ARRED)] for a, b, c in trechos]
+        m.vel0 = P[0][3]
+        m._original = [[round(float(x), ARRED) for x in t[:3]] + [float(x) for x in t[3:4] if x]
+                       for t in trechos]
         return m
 
     @classmethod
@@ -117,8 +140,10 @@ class MapaEditavel:
 
     def copia(self):
         m = MapaEditavel(self.atempo, self.inicio, self.ui0, self.fim,
-                         [Emenda(e.t, e.silencio, e.remocao) for e in self.emendas], self.dur_filme, self.dur_dub)
+                         [Emenda(e.t, e.silencio, e.remocao, e.vel) for e in self.emendas], self.dur_filme,
+                         self.dur_dub)
         m._original = self._original
+        m.vel0 = self.vel0
         return m
 
     # ------------------------------------------------------------ leitura
@@ -143,7 +168,7 @@ class MapaEditavel:
         if self.dur_filme:
             limites.append(self.dur_filme)
         if self.dur_dub:
-            limites.append(self.dur_dub / self.atempo + self.atrasos()[-1])
+            limites.append(self.dur_dub / self.vel_do_trecho(len(self.emendas)) + self.atrasos()[-1])
         return max(self.inicio_do_trecho(len(self.emendas)) + MIN_TRECHO, min(limites)) if limites else self.fim
 
     def trechos_info(self):
@@ -152,7 +177,10 @@ class MapaEditavel:
         return [(self.inicio_do_trecho(k), self.fim_do_trecho(k), at[k]) for k in range(len(at))]
 
     def para_trechos(self):
-        """Pedacos [[ini_filme, fim_filme, ini_dub]] para Dublagem.trechos (ini_dub no tempo ORIGINAL)."""
+        """
+        Pedacos [[ini_filme, fim_filme, ini_dub]] para Dublagem.trechos (ini_dub no tempo ORIGINAL). 1.8: com
+        velocidades por trecho, cada pedaco leva a dele no 4o elemento.
+        """
         if self._original is not None:
             return [list(p) for p in self._original]
         pedacos = []
@@ -162,7 +190,10 @@ class MapaEditavel:
             if ui < 0:                      # a dublagem nao existe antes do zero: o trecho comeca mais tarde
                 fi, ui = fi - ui, 0.0
             if ff > fi:
-                pedacos.append([round(fi, ARRED), round(ff, ARRED), round(ui * self.atempo, ARRED)])
+                v = self.vel_do_trecho(k)
+                pedacos.append([round(fi, ARRED), round(ff, ARRED), round(ui * v, ARRED)])
+                if self.por_pedaco():
+                    pedacos[-1].append(v)
             if k < len(self.emendas):
                 e = self.emendas[k]
                 ui += (ff - fi) + e.remocao
@@ -234,7 +265,8 @@ class MapaEditavel:
         if not (self.inicio_do_trecho(k) + MIN_TRECHO <= t <= self.fim_do_trecho(k) - silencio - MIN_TRECHO):
             return None
         self._editou()
-        self.emendas.insert(k, Emenda(float(t), silencio, max(0.0, -quantia)))
+        v = self.vel0 if k == 0 else self.emendas[k - 1].vel       # (o trecho de depois e o mesmo trecho)
+        self.emendas.insert(k, Emenda(float(t), silencio, max(0.0, -quantia), v))
         return k
 
     def remover_emenda(self, i):
@@ -346,11 +378,12 @@ def nivel_da_emenda(mapa, i, amp, ref, t=None):
     e = mapa.emendas[i]
     t = e.t if t is None else t
     x_fim = t - mapa.atrasos()[i]                       # onde a dublagem (esticada) e cortada
+    v = mapa.vel_do_trecho(i)                           # 1.8: (album: cada trecho na velocidade dele)
     if e.remocao > e.silencio:
         x0, x1 = x_fim - 0.05, x_fim + e.remocao + 0.05
     else:
         x0, x1 = x_fim - 0.04, x_fim + 0.04
-    p = _pico(amp, x0 * mapa.atempo, x1 * mapa.atempo)
+    p = _pico(amp, x0 * v, x1 * v)
     return None if p is None else p / ref
 
 

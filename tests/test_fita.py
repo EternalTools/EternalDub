@@ -450,7 +450,7 @@ class TestJanelaFita(unittest.TestCase):
         self.assertEqual(self.erros, [])
         self.assertTrue(d.segue_fita())                                   # medida sozinha depois de detectar
         self.assertFalse(j.caixa_fita.isHidden())
-        self.assertIn("acompanha", j.lbl_fita.text())
+        self.assertIn("acompanha", j.lbl_fita.toolTip())
         self.assertIn("Fita de", j.txt_log.toPlainText())
         self.assertEqual(d.pontas_sinc, core.assinatura_sinc(d))           # pontas medidas COM a curva
         saida = os.path.join(self.pasta, "final.mkv")
@@ -468,7 +468,7 @@ class TestJanelaFita(unittest.TestCase):
         j.chk_fita.setChecked(False)
         self.assertFalse(d.segue_fita())
         self.assertTrue(self.esperar(lambda: not j._ocupado() and not j._fila))
-        self.assertIn("Desligado", j.lbl_fita.text())
+        self.assertIn("Desligado", j.lbl_fita.toolTip())
         while not d.seguir_fita and j._hist.get(id(d)) and j._hist[id(d)].passado:
             j.acao_desfazer()
         self.assertTrue(d.segue_fita())

@@ -6,7 +6,7 @@ import os
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ARQUIVOS = ["EternalDub_gui.py", "EternalDub_core.py", "EternalDub_emendas.py", "EternalDub_audio.py", "EternalDub_musica.py",
             "EternalDub_alinhamento.py", "EternalDub_master.py", "EternalDub_fluxo.py", "EternalDub_camadas.py", "EternalDub_mpls.py",
-            "EternalDub_video.py", "EternalDub_legendas.py",
+            "EternalDub_video.py", "EternalDub_legendas.py", "EternalDub_album.py",
             "EternalDub_i18n.py",
             "detectar_atraso.py"]
 # textos que nao precisam de traducao (nomes proprios, siglas, formatos)

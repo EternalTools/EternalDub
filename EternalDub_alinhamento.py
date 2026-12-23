@@ -51,8 +51,9 @@ import numpy as np
 
 import detectar_atraso as da
 import EternalDub_musica as musica
+from EternalDub_i18n import tr
 
-VERSAO_ALINHAMENTO = "1.7.0"
+VERSAO_ALINHAMENTO = "1.8.2"
 
 SR = da.SR_AUDIO                 # 8000 Hz: o audio leve de analise
 TAXA = da.TAXA_AUDIO             # 50 quadros de caracteristicas por segundo (20 ms)
@@ -157,7 +158,8 @@ def _colocar(mus, trilhas, inis, fins, n, sr, atempo, deriva=None):
         dentro = (t >= inis[k]) & (t < fins[k])
         if not dentro.any():
             continue
-        pos = (tt[dentro] - atraso) * float(atempo) * sr
+        at = atempo[k] if isinstance(atempo, (list, tuple)) else atempo      # 1.8: uma velocidade por trilha
+        pos = (tt[dentro] - atraso) * float(at) * sr
         ok = (pos >= 0) & (pos < len(mus) - 1)
         onde = np.where(dentro)[0][ok]
         y[onde] = np.interp(pos[ok], xp, mus)
@@ -475,10 +477,13 @@ class _Quadros:
     UMA trilha, em quadros de 100 ms. Guarda o clipe e a master filtrados uma vez so.
     """
 
-    def __init__(self, ref, mus, sr, atempo, deriva=None, sinal=1.0):
+    def __init__(self, ref, mus, sr, atempo, deriva=None, sinal=1.0, bandas=None):
         self.sr, self.atempo, self.deriva = sr, float(atempo), deriva
-        self.refb = musica._banda(sinal * ref, sr)
-        self.musb = musica._banda(mus, sr)
+        if bandas is not None:                   # 1.8.1: ja filtrados (sinal == 1), reaproveitados entre chamadas
+            self.refb, self.musb = bandas
+        else:
+            self.refb = musica._banda(sinal * ref, sr)
+            self.musb = musica._banda(mus, sr)
         self.n = len(ref)
 
     def medir(self, atraso, t0, t1, quadro_s=QUADRO_S, passo_s=QUADRO_PASSO_S, busca_s=QUADRO_BUSCA_S):
@@ -674,7 +679,7 @@ def caminho_fino(P, b0, salto=MICRO_SALTO):
     return b
 
 
-def micro_desvios(xa, xb, sr, atempo, atrasos, inis, fins, deriva=None, sinal=1.0, cancelar=None):
+def micro_desvios(xa, xb, sr, atempo, atrasos, inis, fins, deriva=None, sinal=1.0, cancelar=None, bandas=None):
     """
     Trechos curtos do clipe em que a musica esta DESLOCADA alguns milissegundos em relacao a trilha em que estao
     (veja o comeco desta etapa). xa: som do clipe; xb: a master (tempo original); a trilha k (atraso atrasos[k])
@@ -686,11 +691,13 @@ def micro_desvios(xa, xb, sr, atempo, atrasos, inis, fins, deriva=None, sinal=1.
                pedacinho; < 0: pulou); ponta_ini/ponta_fim: o trecho comeca/acaba junto com a trilha (um corte ou a
                ponta da musica: dali nao ha o que comparar);
       recusados: [{"t", "salto_s", "motivo": "micro_sem_prova"}] candidatos de pelo menos meio segundo sem prova.
+    bandas: (clipe, master) ja passados por musica._banda (com sinal == 1): 1.8.1, um album chama isto uma vez
+    por velocidade e o video inteiro e filtrado uma vez so.
     """
     xa, xb = _f32(xa), _f32(xb)
     n = len(xa)
-    q = _Quadros(xa, xb, sr, atempo, deriva, sinal)
-    ref = (sinal * xa).astype(np.float32)
+    q = _Quadros(xa, xb, sr, atempo, deriva, sinal, bandas if sinal == 1.0 else None)
+    ref = xa if sinal == 1.0 else (sinal * xa).astype(np.float32)
     D = int(round(MICRO_MAX_S * sr))
     folga = D + int(0.5 * sr)                                  # (a banda e filtrada com sobra: sem efeito de borda)
     achados, recusados = [], []
@@ -701,12 +708,14 @@ def micro_desvios(xa, xb, sr, atempo, atrasos, inis, fins, deriva=None, sinal=1.
             continue
         i_a, i_b = int(round(t_a * sr)), int(round(t_b * sr))
         j_a, j_b = max(0, i_a - folga), min(n, i_b + folga)
-        y = np.zeros(n, np.float32)
-        ok = np.zeros(n, bool)
-        y[j_a:j_b], ok[j_a:j_b] = _colocar_trilha(xb, j_b - j_a, sr, a, atempo, deriva, j_a)
-        yb = np.zeros(n, np.float32)
-        yb[j_a:j_b] = musica._banda(y[j_a:j_b], sr)
-        t, ds, P, val = semelhanca_por_deslocamento(q.refb, yb, ok, i_a, i_b, sr, cancelar=cancelar)
+        # 1.8.1: so a janela da trilha (com a folga), nao o video inteiro: num show de 96 min, os vetores do tamanho
+        # do video (e as somas acumuladas em 64 bits sobre eles) passavam de 2 GB por trilha. Mesmo resultado: a
+        # folga cobre a busca de +-150 ms e o filtro, e os tempos voltam somando j_a.
+        y, ok = _colocar_trilha(xb, j_b - j_a, sr, a, atempo, deriva, j_a)
+        yb = musica._banda(y, sr)
+        t, ds, P, val = semelhanca_por_deslocamento(q.refb[j_a:j_b], yb, ok, i_a - j_a, i_b - j_a, sr,
+                                                    cancelar=cancelar)
+        t = t + j_a / float(sr)
         if len(t) < 4:
             continue
         b0 = int(np.argmin(np.abs(ds)))
@@ -738,8 +747,8 @@ def micro_desvios(xa, xb, sr, atempo, atrasos, inis, fins, deriva=None, sinal=1.
             dv = float(ds[cam[j0_]])
             if s1 - s0 < int(0.5 * sr):
                 continue
-            x, p1, p2 = musica._atraso_gcc(ref[s0:s1], y[s0:s1], sr, MICRO_MAX_S)
-            _x0, na_trilha, _ = musica._atraso_gcc(ref[s0:s1], y[s0:s1], sr, 0.003)      # o pico da propria trilha
+            x, p1, p2 = musica._atraso_gcc(ref[s0:s1], y[s0 - j_a:s1 - j_a], sr, MICRO_MAX_S)
+            _x0, na_trilha, _ = musica._atraso_gcc(ref[s0:s1], y[s0 - j_a:s1 - j_a], sr, 0.003)  # (a propria trilha)
             d = -x
             achado["q"] = float(p1 / max(na_trilha, p2 / MICRO_Q_MIN * MICRO_Q_GLOBAL_MIN, 1e-9))
             if abs(d - dv) > MICRO_CONFIRMA_S or abs(d) < MICRO_MIN_S or p1 < MICRO_Q_MIN * max(na_trilha, 0.0) \
@@ -1287,16 +1296,27 @@ def _resultado_do_caminho(base, trechos, r0, dur_f, dur_m):
 
 # ================================================================= medidas sobre uma sincronia ja escolhida
 def _trilhas_dos_pedacos(pedacos, atempo):
-    """Dos pedacos [[ini_clipe, fim_clipe, ini_master]]: (atraso de cada um, inicios, fins), em ordem."""
+    """
+    Dos pedacos [[ini_clipe, fim_clipe, ini_master]]: (atraso de cada um, inicios, fins), em ordem. 1.8: um pedaco
+    com velocidade propria (4o elemento, album) usa a dele; passe _vels_das_trilhas() como atempo de _colocar.
+    """
     ped = sorted(pedacos, key=lambda p: p[0])
-    return [p[0] - p[2] / float(atempo) for p in ped], [float(p[0]) for p in ped], [float(min(p[1], 1e9)) for p in ped]
+    return ([p[0] - p[2] / musica.vel_do_pedaco(p, atempo)[3] for p in ped], [float(p[0]) for p in ped],
+            [float(min(p[1], 1e9)) for p in ped])
+
+
+def _vels_das_trilhas(pedacos, atempo):
+    """1.8: a velocidade de cada trilha (na ordem de _trilhas_dos_pedacos), ou o atempo unico se nenhum tem a dele."""
+    if not musica.velocidades_por_pedaco(pedacos):
+        return atempo
+    return [musica.vel_do_pedaco(p, atempo)[3] for p in sorted(pedacos, key=lambda p: p[0])]
 
 
 def polaridade(ref, mus, pedacos, atempo=1.0, sr=SR, cancelar=None):
     """+1 ou -1: o som do clipe esta invertido em relacao a master colocada por `pedacos`?"""
     ref, mus = _f32(ref), _f32(mus)
     atr, inis, fins = _trilhas_dos_pedacos(pedacos, atempo)
-    m, idx = _colocar(mus, atr, inis, fins, len(ref), sr, atempo)
+    m, idx = _colocar(mus, atr, inis, fins, len(ref), sr, _vels_das_trilhas(pedacos, atempo))
     return _polaridade(ref, m, idx, sr, cancelar)
 
 
@@ -1321,6 +1341,7 @@ def medir_fita(ref, mus, pedacos, atempo=1.0, sr=SR, fim_s=None, cancelar=None):
         return vazio
     ref = ref[:n]
     atr, inis, fins = _trilhas_dos_pedacos(pedacos, atempo)
+    atempo = _vels_das_trilhas(pedacos, atempo)                     # 1.8 (album: uma por trilha)
     m, idx = _colocar(mus, atr, inis, fins, n, sr, atempo)
     onde = np.where(idx >= 0)[0]
     if len(onde) < 2 * sr:
@@ -1475,15 +1496,17 @@ def provar_pedacos_ao_vivo(ref, mus, pedacos, atempo=1.0, sr=SR, deriva=None, ca
     W = int(round(PROVA_VIVO_JANELA_S * sr))
     P = int(round(PROVA_VIVO_PASSO_S * sr))
     n = len(ref)
-    novos, tirados, aparados = [], [], []
+    novos, tirados, aparados, curtos = [], [], [], []
     total_prov = total_jan = 0
-    for fi, ff, di in sorted(pedacos, key=lambda v: v[0]):
+    for p in sorted(pedacos, key=lambda v: v[0]):
         _cancelado(cancelar)
-        fim = min(ff, n / float(sr), fi + (len(mus) / float(sr) - di) / float(atempo or 1.0))
+        fi, ff, di, atempo_p = musica.vel_do_pedaco(p, atempo)      # (1.8: um pedaco de album tem a velocidade dele)
+        proprio = len(p) > 3 and p[3]
+        fim = min(ff, n / float(sr), fi + (len(mus) / float(sr) - di) / atempo_p)
         if fim - fi < PROVA_VIVO_JANELA_S:
-            tirados.append([fi, ff, "curto"])
+            curtos.append([fi, ff, di] + ([atempo_p] if proprio else []))
             continue
-        mu, ok = musica.musica_na_linha_do_clipe(mus, [[fi, fim, di]], atempo, n, sr, deriva)
+        mu, ok = musica.musica_na_linha_do_clipe(mus, [[fi, fim, di, atempo_p]], atempo, n, sr, deriva)
         inis = list(range(int(fi * sr), int(fim * sr) - W + 1, P))
         prov = [_janela_provada(ref, mu, i0, W, sr) for i0 in inis]
         com_som = [k for k, v in enumerate(prov) if v is not None]
@@ -1506,7 +1529,7 @@ def provar_pedacos_ao_vivo(ref, mus, pedacos, atempo=1.0, sr=SR, deriva=None, ca
         # A ponta achada ganha um quadro a mais para fora - na duvida o audio do show fica, e ali ele entra/sai em
         # rampa -, sem passar de onde o proprio audio do show comeca ou acaba)
         q = BORDA_VIVO_QUADRO_S
-        t_m0 = fi - di / float(atempo or 1.0)                 # onde (no video) fica o comeco do audio do show
+        t_m0 = fi - di / atempo_p                             # onde (no video) fica o comeco do audio do show
         if k0 > 0:
             t_firme = (inis[k0] + W) / float(sr) - 0.5
             ini_novo = max(fi, t_m0, _afinar_borda(ref, mu, sr, t_firme, fi, tipica) - q)
@@ -1518,9 +1541,17 @@ def provar_pedacos_ao_vivo(ref, mus, pedacos, atempo=1.0, sr=SR, deriva=None, ca
             continue
         if ini_novo > fi + 1e-3 or fim_novo < fim - 1e-3:
             aparados.append([round(fi, 4), round(fim, 4), round(ini_novo, 4), round(fim_novo, 4)])
-        di_novo = di + (ini_novo - fi) * float(atempo or 1.0)
+        di_novo = di + (ini_novo - fi) * atempo_p
         ff_novo = ff if fim_novo >= fim - 1e-3 else fim_novo
-        novos.append([round(ini_novo, 4), round(ff_novo, 4), round(di_novo, 4)])
+        novos.append([round(ini_novo, 4), round(ff_novo, 4), round(di_novo, 4)] + ([atempo_p] if proprio else []))
+    # 1.8: um pedaco curto demais para ter prova propria (um trecho de 2 ou 3 s entre dois cortes que o alinhamento
+    # provou) fica, se ele encosta num pedaco provado: e a continuacao dele. Sozinho, sai.
+    for c in curtos:
+        if any(abs(c[0] - q[1]) < 0.01 or abs(c[1] - q[0]) < 0.01 for q in novos):
+            novos.append([round(c[0], 4), round(c[1], 4), round(c[2], 4)] + c[3:])
+        else:
+            tirados.append([c[0], c[1], "curto"])
+    novos.sort(key=lambda v: v[0])
     return novos, {"tirados": tirados, "aparados": aparados, "provadas": total_prov, "janelas": total_jan}
 
 
@@ -1533,6 +1564,8 @@ def resultado_ao_vivo(res, ref, mus, sr=SR, cancelar=None):
     """
     if res.get("status") == "BAIXA_CONFIANCA" or not res.get("pedacos"):
         return res
+    if res.get("motor") == "album" and res.get("vivo") is not None:
+        return res                                     # (1.8: o album ja foi provado faixa a faixa, antes de juntar)
     at = float(res.get("atempo") or 1.0)
     ref = np.asarray(ref, dtype=np.float32) * float(res.get("polaridade", 1.0) or 1.0)   # (som do video invertido)
     pedacos, rel = provar_pedacos_ao_vivo(ref, mus, res["pedacos"], at, sr, cancelar=cancelar)
@@ -1548,12 +1581,150 @@ def resultado_ao_vivo(res, ref, mus, sr=SR, cancelar=None):
         c = next((x for x in res.get("cortes", []) if abs(x["t"] - A[1]) < 0.05), None)
         if c is not None:
             cortes.append(c)
-    maior = max(pedacos, key=lambda p: min(p[1], p[0] + (len(mus) / float(sr) - p[2]) * r) - p[0])
-    res.update(pedacos=pedacos, cortes=cortes, atraso=float(maior[0] - maior[2] * r))
+    def vel(p):
+        return 1.0 / musica.vel_do_pedaco(p, at)[3]
+    maior = max(pedacos, key=lambda p: min(p[1], p[0] + (len(mus) / float(sr) - p[2]) * vel(p)) - p[0])
+    res.update(pedacos=pedacos, cortes=cortes, atraso=float(maior[0] - maior[2] * vel(maior)))
     if len(pedacos) > 1:
         res["status"] = "CORTES"
-        res["grupos"] = [{"ini": float(p[0]), "fim": float(p[1]), "atraso": float(p[0] - p[2] * r)} for p in pedacos]
+        res["grupos"] = [{"ini": float(p[0]), "fim": float(p[1]), "atraso": float(p[0] - p[2] * vel(p))}
+                         for p in pedacos]
     elif res.get("status") == "CORTES":
         res["grupos"] = []
         res["status"] = "OK" if abs(r - 1.0) < 1e-9 else "VELOCIDADE"
     return res
+
+
+# ================================================================= 1.8: um album inteiro (as faixas de um disco)
+ALBUM_MARGEM_S = 30.0             # cada faixa e alinhada numa janela do video em volta de onde a busca grossa a pos
+ALBUM_COLAR_S = 0.005             # faixas seguidas no album E no video (diferenca ate 5 ms): um pedaco so
+ALBUM_FAIXA_MIN_S = 5.0           # faixa mais curta que isto (silencio entre faixas, vinheta) nao e procurada
+
+
+def _juntar_pedacos_do_album(pedacos):
+    """
+    Os pedacos de todas as faixas, na ordem do video, sem sobreposicao: um pedaco que comeca antes do anterior acabar
+    corta o fim do anterior. Faixas que seguem uma a outra no album E no video (o disco sem pausa entre as faixas, o
+    video sem corte ali: diferenca de ate ALBUM_COLAR_S) viram um pedaco so - a passagem de uma faixa a outra nao
+    ganha transicao nenhuma (e a mesma gravacao, continua).
+    """
+    out = []
+    for p in sorted(pedacos, key=lambda v: v[0]):
+        p = list(p)
+        if out:
+            q = out[-1]
+            if p[0] < q[1]:                                    # sobreposicao: o pedaco mais curto cede
+                if q[1] - q[0] >= p[1] - p[0]:
+                    at_p = musica.vel_do_pedaco(p, 1.0)[3]
+                    p[2] += (q[1] - p[0]) * at_p
+                    p[0] = q[1]
+                    if p[1] - p[0] <= 0.05:
+                        continue
+                else:
+                    q[1] = p[0]
+                    if q[1] - q[0] <= 0.05:
+                        out.pop()
+                q = out[-1] if out else None
+            if q is not None:
+                at_q, at_p = musica.vel_do_pedaco(q, 1.0)[3], musica.vel_do_pedaco(p, 1.0)[3]
+                fim_album_q = q[2] + (q[1] - q[0]) * at_q
+                if abs(at_q - at_p) < 1e-9 and abs(p[0] - q[1]) <= ALBUM_COLAR_S and \
+                        abs(p[2] - fim_album_q) <= ALBUM_COLAR_S * at_q:
+                    q[1] = p[1]
+                    continue
+        out.append(p)
+    return out
+
+
+def alinhar_album(xa, xb, inicios_s, sr=SR, cancelar=None, msg=None, prog=None, ao_vivo=False):
+    """
+    1.8: o alinhamento de um ALBUM (as faixas juntadas em sequencia, EternalDub_album): cada faixa e achada no video
+    pela busca grossa (caracteristicas, o video inteiro) e alinhada pelo alinhar() numa janela em volta dali. Cada
+    faixa pode estar em qualquer lugar e em qualquer ordem no video (o disco nem sempre segue a ordem do show), ter
+    cortes e ter a PROPRIA velocidade (faixas tiradas de fontes diferentes): os pedacos levam a velocidade no 4o
+    elemento. Devolve o mesmo formato de alinhar(), com "album": [{"faixa", "status", "atempo", "pedacos",
+    "confianca", "cortes"}] por faixa. ao_vivo: os pedacos passam pela prova da forma de onda (provar_pedacos_ao_vivo)
+    ANTES de serem juntados - um pedaco falso (o fim de uma faixa achado em cima do fim da anterior) nao pode cortar
+    um verdadeiro; o relatorio da prova vai em "vivo". O alinhamento do album inteiro de uma vez custaria o produto das duas
+    duracoes (um show de hora e meia: dezenas de minutos); faixa por faixa, um minuto.
+    """
+    prog = prog or (lambda f: None)
+    msg = msg or (lambda m: None)
+    xa, xb = _f32(xa), _f32(xb)
+    dur_f, dur_m = len(xa) / float(sr), len(xb) / float(sr)
+    fa = da.caracteristicas_audio(xa)
+    limites = [float(x) for x in inicios_s] + [dur_m]
+    pedacos, por_faixa, pols, cortes = [], [], [], []
+    n = len(inicios_s)
+    for k in range(n):
+        _cancelado(cancelar)
+        a0, a1 = limites[k], limites[k + 1]
+        info = {"faixa": k, "status": "", "atempo": 1.0, "pedacos": [], "confianca": "", "cortes": 0}
+        por_faixa.append(info)
+        if a1 - a0 < ALBUM_FAIXA_MIN_S:
+            info["status"] = "CURTA"
+            continue
+        b = xb[int(round(a0 * sr)):int(round(a1 * sr))]
+        esc, _ = da.busca_global(fa, da.caracteristicas_audio(b), TAXA, dur_f + 5.0, [(1.0, "")])
+        w0 = max(0.0, float(esc["offset"]) - ALBUM_MARGEM_S)
+        w1 = min(dur_f, float(esc["offset"]) + (a1 - a0) * 1.02 + ALBUM_MARGEM_S)
+        if w1 - w0 < ALBUM_FAIXA_MIN_S:
+            info["status"] = "FORA"
+            continue
+        msg(tr("   faixa %d de %d: perto de %s do vídeo...") % (k + 1, n, _mmss(esc["offset"])))
+        r = alinhar(xa[int(w0 * sr):int(w1 * sr)], b, sr, max_offset_s=w1 - w0 + 5.0, cancelar=cancelar)
+        prog((k + 1.0) / n)
+        info.update(status=r.get("status", ""), confianca=r.get("confianca", ""), atempo=float(r.get("atempo", 1.0)))
+        if r.get("status") == "BAIXA_CONFIANCA" or not r.get("pedacos"):
+            continue
+        info["cortes"] = len(r.get("cortes") or [])
+        pols.append((float(r.get("polaridade", 1.0) or 1.0), a1 - a0))
+        at = float(r.get("atempo") or 1.0)
+        for fi, ff, di in r["pedacos"]:
+            fim = min(ff, fi + ((a1 - a0) - di) / at, w1 - w0)
+            if fim - fi > 0.05:
+                p = [round(fi + w0, 4), round(fim + w0, 4), round(di + a0, 4), at]
+                info["pedacos"].append(p)
+                pedacos.append(p)
+        for c in r.get("cortes") or []:
+            cortes.append(dict(c, t=float(c["t"]) + w0, faixa=k))
+    base = {"status": "BAIXA_CONFIANCA", "confianca": "BAIXA", "motivo": "nao_bate", "pedacos": [], "cortes": [],
+            "rejeitados": [], "defeitos": [], "grupos": [], "falhas": [], "janelas": [], "micro": [],
+            "tempo_grupos": "filme", "metodo": "audio", "modo": "completo", "musica": True, "motor": "album",
+            "album": por_faixa, "polaridade": 1.0, "forma_de_onda": True, "r": 1.0, "extra_r": 1.0, "atempo": 1.0,
+            "atraso": 0.0, "cobertura": 0.0, "n_boas": 0, "n_total": 0, "z_mediano": 0.0, "ncc_mediano": 0.0,
+            "escolhido": {"r": 1.0, "desc": "", "offset": 0.0, "z": 0.0}, "tabela": []}
+    pol = 1.0 if sum(w for s, w in pols if s > 0) >= sum(w for s, w in pols if s < 0) else -1.0
+    if ao_vivo and pedacos:
+        msg(tr("Conferindo cada pedaço pela forma de onda (onde o áudio do show não está, fica o som do vídeo)..."))
+        pedacos, rel = provar_pedacos_ao_vivo(xa * pol, xb, pedacos, 1.0, sr, cancelar=cancelar)
+        base["vivo"] = rel
+    pedacos = _juntar_pedacos_do_album(pedacos)
+    if not pedacos:
+        if ao_vivo:
+            base["motivo"] = "sem_prova"
+        return base
+    # a velocidade "da faixa" (a da maior parte do album); cada pedaco continua com a sua
+    pesos = {}
+    for p in pedacos:
+        pesos[p[3]] = pesos.get(p[3], 0.0) + (p[1] - p[0])
+    at_principal = max(pesos, key=pesos.get)
+    for p in pedacos:
+        if abs(p[3] - at_principal) < 1e-12:
+            p[3] = at_principal
+    maior = max(pedacos, key=lambda p: p[1] - p[0])
+    coberto = sum(min(p[1], dur_f) - p[0] for p in pedacos)
+    mesma = all(abs(p[3] - at_principal) < 1e-12 for p in pedacos)
+    base.update(status="CORTES" if len(pedacos) > 1 else ("OK" if abs(at_principal - 1.0) < 1e-12 else "VELOCIDADE"),
+                confianca="MEDIA", motivo="", pedacos=pedacos, polaridade=pol, atempo=at_principal,
+                r=1.0 / at_principal, atraso=float(maior[0] - maior[2] / maior[3]),
+                cobertura=float(min(1.0, coberto / max(1e-9, dur_m))), cortes=cortes,
+                velocidades_por_faixa=not mesma,
+                grupos=[{"ini": float(p[0]), "fim": float(p[1]), "atraso": float(p[0] - p[2] / p[3])}
+                        for p in pedacos] if len(pedacos) > 1 else [])
+    return base
+
+
+def _mmss(s):
+    s = max(0.0, float(s))
+    return "%d:%02d" % (int(s // 60), int(s % 60))

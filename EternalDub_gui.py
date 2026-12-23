@@ -20,10 +20,13 @@ Idiomas da interface: um arquivo .json por idioma na pasta idiomas/. Veja Eterna
 Requisitos: Python 3.9+, numpy, PySide6, FFmpeg.
 """
 import copy
+import html
 import math
 import os
 import queue
+import re
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -66,13 +69,13 @@ except ImportError:                     # sem o arquivo de idiomas: avisa (em po
 
 # Os arquivos .py do EternalDub precisam ser da MESMA versao. Se a pasta tiver arquivos misturados
 # (ex.: "EternalDub_core (1).py" baixado ao lado do antigo), o programa avisa logo ao abrir.
-VERSAO_ARQUIVOS = "1.7.0"
+VERSAO_ARQUIVOS = "1.8.2"
 ARQUIVOS = ("EternalDub_gui.py", "EternalDub_core.py", "EternalDub_emendas.py", "EternalDub_audio.py",
             "EternalDub_musica.py", "EternalDub_alinhamento.py", "EternalDub_master.py", "EternalDub_fluxo.py",
             "EternalDub_camadas.py", "EternalDub_mpls.py", "EternalDub_video.py", "EternalDub_legendas.py",
-            "EternalDub_i18n.py", "detectar_atraso.py",
+            "EternalDub_i18n.py", "EternalDub_album.py", "detectar_atraso.py",
             "EternalRemux_bd.py", "EternalRemux_udf.py", "EternalRemux_core.py")
-core = emendas = previa_audio = musica = fluxo = mpls = legendas_mod = None
+core = emendas = previa_audio = musica = fluxo = mpls = legendas_mod = album_mod = None
 try:
     if i18n is None:
         raise ModuleNotFoundError("EternalDub_i18n", name="EternalDub_i18n")
@@ -86,10 +89,11 @@ try:
     import EternalDub_fluxo as fluxo
     import EternalDub_mpls as mpls
     import EternalDub_legendas as legendas_mod
+    import EternalDub_album as album_mod
     ERRO_ARQUIVOS = None
     for _mod, _attr in ((core, "VERSAO_NUCLEO"), (emendas, "VERSAO_EMENDAS"), (previa_audio, "VERSAO_AUDIO"),
                         (musica, "VERSAO_MUSICA"), (fluxo, "VERSAO_FLUXO"), (mpls, "VERSAO_MPLS"),
-                        (legendas_mod, "VERSAO_LEGENDAS")):
+                        (legendas_mod, "VERSAO_LEGENDAS"), (album_mod, "VERSAO_ALBUM")):
         if getattr(_mod, _attr, None) != VERSAO_ARQUIVOS:
             ERRO_ARQUIVOS = "%s (%s) / EternalDub_gui.py (%s): %s" % (
                 os.path.basename(getattr(_mod, "__file__", "?")), getattr(_mod, _attr, "?"), VERSAO_ARQUIVOS,
@@ -101,7 +105,8 @@ except ModuleNotFoundError as _e:
                      if _e.name in ("EternalDub_core", "EternalDub_emendas", "EternalDub_audio", "detectar_atraso",
                                     "EternalDub_i18n", "EternalDub_musica", "EternalDub_alinhamento",
                                     "EternalDub_master", "EternalDub_fluxo", "EternalDub_camadas",
-                                    "EternalDub_mpls", "EternalDub_video", "EternalDub_legendas", "EternalRemux_bd",
+                                    "EternalDub_mpls", "EternalDub_video", "EternalDub_legendas", "EternalDub_album",
+                                    "EternalRemux_bd",
                                     "EternalRemux_udf",
                                     "EternalRemux_core") else str(_e))
 except Exception as _e:
@@ -110,7 +115,7 @@ except Exception as _e:
 
 NOME_APP = "EternalDub"
 VERSAO = VERSAO_ARQUIVOS
-URL_PROJETO = "https://github.com/Moguel0818/EternalDub"
+URL_PROJETO = "https://github.com/EternalTools/EternalDub"
 AUTOR = "Moguel0818"
 LICENCA = "MIT"
 
@@ -119,6 +124,97 @@ LICENCA = "MIT"
 MODOS_PONTAS = (("auto", N_("Preservar a master: seguir o clipe só onde o vídeo corta a música (recomendado)")),
                 ("sempre", N_("Seguir sempre o clipe (fade-in / fade-out como no clipe)")),
                 ("nunca", N_("Nunca mexer no volume da música")))
+PONTAS_CURTAS = {"auto": N_("Preservar ★"), "sempre": N_("Seguir clipe"), "nunca": N_("Nunca")}
+
+
+# ---------- textos minimos (igual em todos os apps EternalTools): rotulo curto na tela, detalhe no hover
+def ui_dica(texto):
+    """Tooltip que quebra linha: o Qt so quebra texto rico."""
+    t = texto or ""
+    if not t or re.search(r"<(b|br|i|span|p|h\d|a|div|qt|table)\b", t):
+        return t
+    return "<qt>%s</qt>" % html.escape(t, quote=False).replace("\n", "<br>")
+
+
+def ui_curto(w, texto, detalhe=""):
+    """Texto curto no widget; o texto completo vai para o hover e para o leitor de tela."""
+    (w.setTitle if hasattr(w, "setTitle") else w.setText)(texto)
+    w.setToolTip(ui_dica(detalhe))
+    w.setAccessibleName(re.sub(r"<[^>]+>", " ", detalhe).strip() if detalhe else "")
+    return w
+
+
+def ui_rotulo(texto, detalhe=""):
+    """Rotulo de formulario (QLabel) curto, com o completo no hover."""
+    return ui_curto(QLabel(), texto, detalhe)
+
+
+def ui_opcao(cb, texto, dado=None, detalhe=""):
+    """Item curto num QComboBox, com o completo no hover do item."""
+    cb.addItem(texto, dado)
+    if detalhe:
+        cb.setItemData(cb.count() - 1, ui_dica(detalhe), Qt.ItemDataRole.ToolTipRole)
+
+
+def ui_info(detalhe):
+    """O lugar de um paragrafo de explicacao: so um "i" com o texto no hover."""
+    lb = ui_curto(QLabel(), "ⓘ", detalhe)
+    lb.setStyleSheet("color:#9aa0b4;")
+    return lb
+
+
+def ui_botao(b, detalhe):
+    """Botao de uma pergunta: o rotulo curto ja esta nele; o que ele faz vai para o hover e o leitor de tela."""
+    b.setToolTip(ui_dica(detalhe))
+    b.setAccessibleName(detalhe)
+    return b
+
+
+def ui_colunas(tabela, detalhes):
+    """Nome inteiro das colunas de titulo curto, no hover do cabecalho: {coluna: texto}."""
+    for c, texto in detalhes.items():
+        tabela.horizontalHeaderItem(c).setToolTip(texto)
+
+
+def estado_curto(texto):
+    """A coluna Status em 1 ou 2 palavras (o texto guardado na dublagem nao muda; ele inteiro fica no hover)."""
+    def comeca(chave):
+        return texto.startswith(tr(chave).split("%")[0])
+    if not texto:
+        return ""
+    trechos = re.search(r"(\d+)", texto)
+    if any(comeca(c) for c in ("sincronia por trechos: %d trechos", "cortes do clipe: %d trechos",
+                               "show: %d trecho(s) com o áudio do show")):
+        return "✓ " + tr("%d trechos") % int(trechos.group(1)) if trechos else texto
+    if comeca("CORTES diferentes - ver registro"):
+        return "⚠ " + tr("CORTES")
+    if comeca("sem correspondência confiável"):
+        return "✗"
+    if comeca("um atraso só"):
+        return "✓"
+    conf = next((c for c in ("ALTA", "MEDIA", "BAIXA") if texto.endswith(rot_conf(c))), None)
+    if conf:
+        aviso = conf == "BAIXA" or comeca("velocidade DIFERENTE, confiança %s")
+        return ("⚠ " if aviso else "✓ ") + rot_conf(conf)
+    return texto
+
+
+def aba_registro(abas, indice, log, nome="Registro"):
+    """A aba do registro mostra quantas linhas tem (o texto todo fica dentro dela)."""
+    def conta(*_):
+        n = 0 if log.document().isEmpty() else log.document().blockCount()
+        abas.setTabText(indice, "%s · %d" % (nome, n) if n else nome)
+    log.document().blockCountChanged.connect(conta)
+    conta()
+
+
+def opcoes_pontas(cb):
+    """As opcoes de MODOS_PONTAS num QComboBox: nome curto, regra inteira no hover do item."""
+    for i, (chave, texto) in enumerate(MODOS_PONTAS):
+        if cb.count() <= i:
+            cb.addItem("", chave)
+        cb.setItemText(i, tr(PONTAS_CURTAS[chave]))
+        cb.setItemData(i, ui_dica(tr(texto)), Qt.ItemDataRole.ToolTipRole)
 
 
 def fmt_tempo(t):
@@ -148,6 +244,40 @@ def fmt_quantia(q):
 
 
 # ============================================================ tarefas em segundo plano
+class LeitorMiniatura(QThread):
+    """Le 1 quadro (a 10% do video) para a miniatura; nao mexe em nada do arquivo."""
+    chegou = Signal(str, QImage)
+
+    def __init__(self, ferr, caminho, duracao, parent=None):
+        super().__init__(parent)
+        self.ferr, self.caminho, self.duracao = ferr, caminho, float(duracao or 0.0)
+        self._proc, self._parou = None, False
+
+    def parar(self):
+        self._parou = True
+        if self._proc is not None and self._proc.poll() is None:
+            self._proc.kill()
+        self.wait(5000)
+
+    def run(self):
+        ff = getattr(self.ferr, "ffmpeg", "")
+        if not ff:
+            return
+        try:
+            self._proc = subprocess.Popen(
+                [ff, "-v", "error", "-nostdin", "-ss", "%.3f" % (self.duracao * 0.1), "-i", self.caminho,
+                 "-map", "0:V:0?", "-frames:v", "1", "-vf", "scale=-2:44", "-f", "image2pipe", "-c:v", "png", "-"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if self._parou:
+                self._proc.kill()
+            dados = self._proc.communicate()[0]
+            if dados and not self._parou:
+                self.chegou.emit(self.caminho, QImage.fromData(dados))
+        except Exception:
+            pass                                       # sem miniatura: fica so o nome
+
+
 class Tarefa(QThread):
     ok = Signal(object)
     erro = Signal(str)
@@ -408,8 +538,9 @@ class OndaWidget(QWidget):
         self.atempo = atempo
         self.deriva = deriva        # CurvaFita (musica que segue a fita) ou None
         if trechos:
-            t = np.asarray(trechos, dtype=np.float64)
-            self.trechos = (t[:, 0], t[:, 1], t[:, 2])
+            # 1.8: cada pedaco com a velocidade dele (4o elemento, album; sem ele, a da faixa)
+            t = np.asarray(sorted(musica.vel_do_pedaco(x, atempo) for x in trechos), dtype=np.float64)
+            self.trechos = (t[:, 0], t[:, 1], t[:, 2], t[:, 3])
         else:
             self.trechos = None
         self.update()
@@ -479,11 +610,11 @@ class OndaWidget(QWidget):
             tt = tt + deriva(tt)
         dentro = np.ones(w + 1, bool)
         if trechos is not None:                     # sincronia por trechos: cada pedaco tem seu atraso
-            fi, ff, di = trechos
+            fi, ff, di, vv = trechos
             tt = tt - atraso                        # atraso = ajuste fino somado ao mapa
             k = np.clip(np.searchsorted(fi, tt, side="right") - 1, 0, len(fi) - 1)
             dentro = (tt >= fi[k]) & (tt < ff[k])
-            s = (di[k] + (tt - fi[k]) * atempo) * core.ENV_RATE
+            s = (di[k] + (tt - fi[k]) * vv[k]) * core.ENV_RATE
         else:
             s = (tt - atraso) * atempo * core.ENV_RATE
         idx = np.floor(s).astype(np.int64)
@@ -932,14 +1063,16 @@ class EscolherFaixas(QDialog):
     def __init__(self, arquivo, idiomas_filme=(), parent=None, tipo="audio"):
         super().__init__(parent)
         legenda = tipo == "subtitle"
-        self.setWindowTitle(tr("Quais legendas deste arquivo você quer adicionar?") if legenda else
-                            tr("Quais faixas deste arquivo você quer usar como música?") if tipo == "musica" else
-                            tr("Quais faixas deste arquivo são dublagens?"))
+        pergunta = (tr("Quais legendas deste arquivo você quer adicionar?") if legenda else
+                    tr("Quais faixas deste arquivo você quer usar como música?") if tipo == "musica" else
+                    tr("Quais faixas deste arquivo são dublagens?"))
+        self.setWindowTitle(tr("Legendas") if legenda else tr("Música") if tipo == "musica" else tr("Dublagens"))
+        self.setAccessibleName(pergunta)
         self.resize(560, 300)
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel(os.path.basename(arquivo.caminho) + "\n" +
-                             (tr("Marque as legendas que você quer adicionar:") if legenda else
-                              tr("Marque as faixas de áudio que você quer adicionar:"))))
+        lay.addWidget(ui_curto(QLabel(), os.path.basename(arquivo.caminho), arquivo.caminho + "\n" +
+                               (tr("Marque as legendas que você quer adicionar:") if legenda else
+                                tr("Marque as faixas de áudio que você quer adicionar:"))))
         self.lista = QListWidget()
         faixas = arquivo.legendas if legenda else arquivo.audios
         if legenda:     # pre-marca as legendas PT-BR
@@ -986,8 +1119,8 @@ class CampoIdioma(QComboBox):
             self.addItem(manter, "*")
         for c, n in core.IDIOMAS:
             self.addItem("%s — %s" % (c, tr(n)), c)
-        self.setToolTip(tr("Idioma gravado na faixa (o player mostra o nome e escolhe a faixa por ele). Escolha na "
-                           "lista ou digite um código de 3 letras: por, eng, spa..."))
+        self.setToolTip(ui_dica(tr("Idioma gravado na faixa (o player mostra o nome e escolhe a faixa por ele). Escolha na "
+                           "lista ou digite um código de 3 letras: por, eng, spa...")))
         self.definir(codigo)
         self.activated.connect(lambda *_: self.mudou.emit(self.codigo()))
         self.lineEdit().editingFinished.connect(lambda: self.mudou.emit(self.codigo()))
@@ -1054,49 +1187,49 @@ class AssistenteEntrada(QDialog):
         nomes = [os.path.basename(a.caminho) for a in arquivos]
         if len(nomes) > 4:
             nomes = nomes[:4] + [tr("... e mais %d") % (len(arquivos) - 4)]
-        cab = QLabel("<b>" + tr("Como este áudio deve ser tratado?") + "</b><br>" + "<br>".join(nomes))
+        cab = ui_curto(QLabel(), "<b>" + "<br>".join(nomes) + "</b>", tr("Como este áudio deve ser tratado?"))
         cab.setTextFormat(Qt.TextFormat.RichText)
         cab.setWordWrap(True)
         lay.addWidget(cab)
         self.grupo = QButtonGroup(self)
         self.opcoes = {}
         textos = (
-            (fluxo.DUBLAGEM, tr("[A]  Dublagem / Voiceover"),
+            (fluxo.DUBLAGEM, tr("Dublagem"), tr("outras vozes"), tr("[A]  Dublagem / Voiceover"),
              tr("Fala por cima de um filme: as vozes são outras, só a música e os efeitos são os mesmos. Medição pelo "
                 "som em comum, corte por segmentos com as emendas em pausas da fala, ajuste de pausas e de "
                 "velocidade (mantendo o tom ou como fita).")),
-            (fluxo.MUSICA, tr("[B]  Música / Track musical"),
+            (fluxo.MUSICA, tr("Música"), tr("mesma gravação"), tr("[B]  Música / Track musical"),
              tr("A mesma gravação do vídeo, em alta qualidade: a master de CD ou LP de um videoclipe, ou um áudio "
                 "melhor de um show. Alinhamento amostra a amostra guiado pelo som do vídeo, cortes só onde o vídeo foi "
                 "editado de verdade, velocidade corrigida como fita, e a master copiada sem alterações sempre que "
                 "possível.")))
         self.caixa_b = None
-        for chave, titulo, descricao in textos:
+        for chave, titulo, resumo, titulo_longo, descricao in textos:
             caixa = QGroupBox()
             lc = QVBoxLayout(caixa)
-            rb = QRadioButton(titulo)
+            rb = ui_curto(QRadioButton(), titulo, titulo_longo + "\n" + descricao)
             fonte = rb.font()
             fonte.setBold(True)
             fonte.setPointSize(fonte.pointSize() + 1)
             rb.setFont(fonte)
-            texto = QLabel(descricao)
-            texto.setWordWrap(True)
+            texto = ui_curto(QLabel(), resumo, descricao)
+            texto.setStyleSheet("color: gray; margin-left: 22px;")
             lc.addWidget(rb)
             lc.addWidget(texto)
             if chave == fluxo.MUSICA:                      # 1.7: e um videoclipe ou um show ao vivo?
                 self.sub = QWidget()
                 ls = QVBoxLayout(self.sub)
                 ls.setContentsMargins(24, 4, 0, 0)
-                ls.addWidget(QLabel("<b>" + tr("É uma versão ao vivo?") + "</b>"))
+                ls.addWidget(ui_curto(QLabel(), "<b>" + tr("Ao vivo?") + "</b>", tr("É uma versão ao vivo?")))
                 self.grupo_vivo = QButtonGroup(self)
-                self.rb_clipe = QRadioButton(tr("Não: videoclipe. A gravação de estúdio (master de CD, LP, FLAC) no "
+                self.rb_clipe = ui_curto(QRadioButton(), tr("Videoclipe"), tr("Não: videoclipe. A gravação de estúdio (master de CD, LP, FLAC) no "
                                                 "lugar do som do clipe."))
-                self.rb_vivo = QRadioButton(tr("Sim: show / ao vivo. A MESMA apresentação do vídeo, com um áudio "
+                self.rb_vivo = ui_curto(QRadioButton(), tr("Show"), tr("Sim: show / ao vivo. A MESMA apresentação do vídeo, com um áudio "
                                                "melhor (remasterizado, da mesa de som, do rádio, de um disco ao vivo)."))
                 for rb_ in (self.rb_clipe, self.rb_vivo):
                     self.grupo_vivo.addButton(rb_)
                     ls.addWidget(rb_)
-                self.lbl_vivo = QLabel(tr("Num show, cada trecho só usa o áudio do show onde a forma de onda prova que "
+                self.lbl_vivo = ui_curto(QLabel(), "ⓘ", tr("Num show, cada trecho só usa o áudio do show onde a forma de onda prova que "
                                           "ele está ali; onde o vídeo tem outra coisa (abertura da TV, entrevistas, "
                                           "intervalos, músicas que o áudio do show não tem), fica o som do próprio "
                                           "vídeo. Os textos falam de vídeo e de show, não de clipe."))
@@ -1111,31 +1244,34 @@ class AssistenteEntrada(QDialog):
         g = QGridLayout()
         com_idioma = [f.idioma for a in arquivos for f in a.audios]
         todas_tem = bool(com_idioma) and all(core.idioma_definido(c) for c in com_idioma)
-        manter = tr("manter o de cada faixa (%s)") % ", ".join(sorted({core.normalizar_idioma(c) for c in com_idioma})) \
+        manter = tr("manter (%s)") % ", ".join(sorted({core.normalizar_idioma(c) for c in com_idioma})) \
             if todas_tem else None
-        self.idioma = CampoIdioma("*" if todas_tem else "", self, vazio=None if todas_tem else tr("— escolha o idioma —"),
+        self.idioma = CampoIdioma("*" if todas_tem else "", self, vazio=None if todas_tem else tr("— idioma —"),
                                   manter=manter)
-        g.addWidget(QLabel(tr("Idioma desta faixa:")), 0, 0)
+        g.addWidget(ui_curto(QLabel(""), tr("Idioma"), tr("Idioma desta faixa:")), 0, 0)
+        self.idioma.setItemData(0, tr("manter o de cada faixa (%s)") % ", ".join(
+            sorted({core.normalizar_idioma(c) for c in com_idioma})) if todas_tem else tr("— escolha o idioma —"),
+                                Qt.ItemDataRole.ToolTipRole)
         g.addWidget(self.idioma, 0, 1)
-        self.chk_clipe = QCheckBox(tr("Usar o mesmo idioma no som original do clipe (ele está sem idioma)"))
+        self.chk_clipe = QCheckBox()
         self.chk_clipe.setChecked(True)
         self.chk_clipe.setVisible(False)
         self._ref_sem_idioma = bool(ref_sem_idioma)
         g.addWidget(self.chk_clipe, 1, 1)
-        self.lbl_pontas = QLabel(tr("Começo e fim da música:"))
+        self.lbl_pontas = QLabel()
         self.pontas = QComboBox()
-        for chave, texto in MODOS_PONTAS:
-            self.pontas.addItem(tr(texto), chave)
-        self.pontas.setToolTip(tr("Preservar a master: ela entra inteira; só onde o VÍDEO a corta (ele começa no meio "
+        opcoes_pontas(self.pontas)
+        self.pontas.setToolTip(ui_dica(tr("Preservar a master: ela entra inteira; só onde o VÍDEO a corta (ele começa no meio "
                                   "dela, ou acaba antes) a música aparece ou some como no clipe.\nSeguir sempre: a "
                                   "música aparece e some junto com o clipe, mesmo onde a master continuaria (por "
-                                  "exemplo, sob a vinheta da TV)."))
+                                  "exemplo, sob a vinheta da TV).")))
         g.addWidget(self.lbl_pontas, 2, 0)
         g.addWidget(self.pontas, 2, 1)
-        self.chk_preservar = QCheckBox(tr("Onde o áudio do show não tem o trecho do vídeo (abertura da TV, entrevistas, "
+        self.chk_preservar = ui_curto(QCheckBox(""), tr("Usar vídeo"), tr("Onde o áudio do show não tem o trecho do vídeo (abertura da TV, entrevistas, "
                                           "intervalos), usar o som do próprio vídeo"))
         self.chk_preservar.setChecked(True)
-        self.chk_preservar.setToolTip(tr("Desmarcado, esses trechos ficam em silêncio na faixa do show."))
+        self.chk_preservar.setToolTip(ui_dica((tr("Onde o áudio do show não tem o trecho do vídeo (abertura da TV, entrevistas, "
+                                          "intervalos), usar o som do próprio vídeo")) + "\n" + (tr("Desmarcado, esses trechos ficam em silêncio na faixa do show."))))
         g.addWidget(self.chk_preservar, 3, 0, 1, 2)
         g.setColumnStretch(1, 1)
         lay.addLayout(g)
@@ -1171,13 +1307,14 @@ class AssistenteEntrada(QDialog):
         self.chk_preservar.setVisible(musica_ and vivo is True)
         self.chk_clipe.setVisible(musica_ and vivo is not None and self._ref_sem_idioma)
         # os textos que dependem de ser videoclipe ou show
-        self.lbl_pontas.setText(tr("Começo e fim do show:") if vivo else tr("Começo e fim da música:"))
-        self.chk_clipe.setText(tr("Usar o mesmo idioma no som original do vídeo (ele está sem idioma)") if vivo else
-                               tr("Usar o mesmo idioma no som original do clipe (ele está sem idioma)"))
+        ui_curto(self.lbl_pontas, tr("Pontas"),
+                 tr("Começo e fim do show:") if vivo else tr("Começo e fim da música:"))
+        ui_curto(self.chk_clipe, tr("Idioma no clipe") if not vivo else tr("Idioma no vídeo"),
+                 tr("Usar o mesmo idioma no som original do vídeo (ele está sem idioma)") if vivo else
+                 tr("Usar o mesmo idioma no som original do clipe (ele está sem idioma)"))
         antes = i18n.em_show()
         i18n.definir_show(bool(vivo))
-        for k in range(self.pontas.count()):
-            self.pontas.setItemText(k, tr(dict(MODOS_PONTAS)[self.pontas.itemData(k)]))
+        opcoes_pontas(self.pontas)
         i18n.definir_show(antes)
         pronto = bool(f) and bool(self.idioma.codigo()) and (not musica_ or vivo is not None)
         self.bb.button(QDialogButtonBox.StandardButton.Ok).setEnabled(pronto)
@@ -1229,7 +1366,7 @@ class PerguntarCamadas(QDialog):
         self.player.falhou.connect(lambda e: self.lbl_estado.setText(tr("Não consegui tocar: %s") % e))
         self.player.mudou.connect(lambda tocando: self.b_parar.setEnabled(tocando))
         lay = QVBoxLayout(self)
-        topo = QLabel(tr("\"%s\": o som do clipe tem, nestes trechos, algo que a master não tem (uma fala, um anúncio, "
+        topo = ui_curto(QLabel(), d.nome + "  ⓘ", tr("\"%s\": o som do clipe tem, nestes trechos, algo que a master não tem (uma fala, um anúncio, "
                          "um efeito...). Marque o que deve ficar na música.\n\nComo camadas: a master continua "
                          "EMBAIXO e só a fala do clipe entra POR CIMA (a música e o chiado do clipe são tirados dela). "
                          "Fora dos trechos marcados, a música continua cópia exata da master.") % d.nome)
@@ -1237,8 +1374,9 @@ class PerguntarCamadas(QDialog):
         lay.addWidget(topo)
         trechos = res.get("trechos") or []
         self.tab = QTableWidget(len(trechos), 6)
-        self.tab.setHorizontalHeaderLabels([tr("Manter"), tr("Trecho"), tr("O que tem"), tr("A música no clipe"),
-                                            tr("Antes da música"), tr("Ouvir")])
+        self.tab.setHorizontalHeaderLabels([tr("Manter"), tr("Trecho"), tr("Som"), tr("Volume"),
+                                            tr("Modo"), tr("Ouvir")])
+        ui_colunas(self.tab, {2: tr("O que tem"), 3: tr("A música no clipe"), 4: tr("Antes da música")})
         self.tab.verticalHeader().setVisible(False)
         self.tab.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.tab.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -1260,29 +1398,33 @@ class PerguntarCamadas(QDialog):
                 texto += "  " + tr("[novo]")
             self.tab.setItem(i, 1, QTableWidgetItem(texto))
             if t.get("inteiro_s"):
-                oque = tr("o som do clipe antes de a música entrar")
+                oque, oc = tr("o som do clipe antes de a música entrar"), tr("Antes da música")
                 if not t.get("antes") and t["fim"] > float(t["inteiro_s"]) + 0.5:
                     oque += " " + tr("+ a fala por cima da música depois")
+                    oc += " + " + tr("Fala")
             elif t.get("claro"):
-                oque = tr("som forte que a master não tem (provável fala)")
+                oque, oc = tr("som forte que a master não tem (provável fala)"), tr("Fala")
             else:
-                oque = tr("som fraco (pode ser ruído, plateia ou outra mixagem)")
-            item = QTableWidgetItem(oque)
-            item.setToolTip(oque)
+                oque, oc = tr("som fraco (pode ser ruído, plateia ou outra mixagem)"), tr("Fraco")
+            item = QTableWidgetItem(oc)
+            item.setToolTip(ui_dica(oque))
             self.tab.setItem(i, 2, item)
             if t.get("curva"):
+                vc = "%.0f dB" % t["abaixa_db"]
                 vol = tr("abaixada até %.0f dB (%s a %s)") % (t["abaixa_db"], curto(t["ini_r"]), curto(t["fim_r"]))
             else:
-                vol = tr("no volume normal")
-            self.tab.setItem(i, 3, QTableWidgetItem(vol))
+                vol, vc = tr("no volume normal"), tr("normal")
+            item = QTableWidgetItem(vc)
+            item.setToolTip(vol)
+            self.tab.setItem(i, 3, item)
             if t.get("inteiro_s"):
                 cmb = QComboBox()
                 cmb.addItem(tr("Inteiro"), "inteiro")
                 cmb.addItem(tr("Só a voz"), "voz")
                 cmb.setCurrentIndex(1 if t.get("modo") == "voz" else 0)
-                cmb.setToolTip(tr("Antes de a música entrar (a master ainda não toca): \"Inteiro\" põe o som do clipe "
+                cmb.setToolTip(ui_dica(tr("Antes de a música entrar (a master ainda não toca): \"Inteiro\" põe o som do clipe "
                                   "como ele é; \"Só a voz\" isola a voz e tira o fundo e o chiado. Ouça os dois em "
-                                  "\"Como vai ficar\"."))
+                                  "\"Como vai ficar\".")))
                 cmb.currentIndexChanged.connect(lambda _x, k=i, c=cmb: self._mudar_modo(k, c.currentData()))
                 self.modos[i] = cmb
                 self.d.camadas["trechos"][i]["modo"] = cmb.currentData()
@@ -1292,9 +1434,9 @@ class PerguntarCamadas(QDialog):
             botoes = QWidget()
             lb = QHBoxLayout(botoes)
             lb.setContentsMargins(2, 0, 2, 0)
-            b1 = QPushButton(tr("Como vai ficar"))
+            b1 = ui_curto(QPushButton(""), tr("Resultado"), tr("Como vai ficar"))
             b1.clicked.connect(lambda *_, k=i: self._ouvir(k, "resultado"))
-            b2 = QPushButton(tr("No clipe"))
+            b2 = ui_curto(QPushButton(""), tr("Clipe"), tr("No clipe"))
             b2.clicked.connect(lambda *_, k=i: self._ouvir(k, "clipe"))
             lb.addWidget(b1)
             lb.addWidget(b2)
@@ -1306,10 +1448,10 @@ class PerguntarCamadas(QDialog):
         self.tab.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.tab.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         lay.addWidget(self.tab, 1)
-        self.chk_abaixar = QCheckBox(tr("Abaixar a master nesses trechos como o clipe faz (soa como na cena original)"))
-        self.chk_abaixar.setToolTip(tr("Quando alguém fala, o mixador do filme costuma abaixar a música. Marcado: a "
+        self.chk_abaixar = ui_curto(QCheckBox(""), tr("Abaixar master"), tr("Abaixar a master nesses trechos como o clipe faz (soa como na cena original)"))
+        self.chk_abaixar.setToolTip(ui_dica((tr("Abaixar a master nesses trechos como o clipe faz (soa como na cena original)")) + "\n" + (tr("Quando alguém fala, o mixador do filme costuma abaixar a música. Marcado: a "
                                        "master faz o mesmo, pela curva medida no clipe. Desmarcado: a master fica no "
-                                       "volume dela e a fala entra por cima."))
+                                       "volume dela e a fala entra por cima."))))
         self.chk_abaixar.setChecked(bool(res.get("abaixar", True)))
         self.chk_abaixar.setVisible(any(t.get("curva") for t in trechos))
         lay.addWidget(self.chk_abaixar)
@@ -1317,15 +1459,16 @@ class PerguntarCamadas(QDialog):
         self.b_parar = QPushButton(tr("Parar"))
         self.b_parar.setEnabled(False)
         self.b_parar.clicked.connect(lambda *_: self.player.parar())
-        self.lbl_estado = QLabel(tr("Ouça antes de decidir: \"Como vai ficar\" é a master com a fala por cima; \"No "
+        self.lbl_estado = ui_curto(QLabel(""), "ⓘ", tr("Ouça antes de decidir: \"Como vai ficar\" é a master com a fala por cima; \"No "
                                     "clipe\" é o som original."))
         self.lbl_estado.setWordWrap(True)
         linha.addWidget(self.b_parar)
         linha.addWidget(self.lbl_estado, 1)
         lay.addLayout(linha)
         bb = QDialogButtonBox()
-        self.b_manter = bb.addButton(tr("Manter os marcados"), QDialogButtonBox.ButtonRole.AcceptRole)
-        self.b_nenhum = bb.addButton(tr("Nenhum: só a master"), QDialogButtonBox.ButtonRole.DestructiveRole)
+        self.b_manter = ui_botao(bb.addButton(tr("Manter"), QDialogButtonBox.ButtonRole.AcceptRole), tr("Manter os marcados"))
+        self.b_nenhum = ui_botao(bb.addButton(tr("Só master"), QDialogButtonBox.ButtonRole.DestructiveRole),
+                                 tr("Nenhum: só a master"))
         bb.addButton(QDialogButtonBox.StandardButton.Cancel)
         self.b_manter.clicked.connect(self.accept)
         self.b_nenhum.clicked.connect(self._nenhum)
@@ -1343,7 +1486,7 @@ class PerguntarCamadas(QDialog):
 
     def _ouvir(self, i, modo):
         film, d, ferr, abaixar = self.film, self.d, self.ferr, self.chk_abaixar.isChecked()
-        self.lbl_estado.setText(tr("Preparando o trecho (separa a fala do clipe; leva alguns segundos)..."))
+        ui_curto(self.lbl_estado, tr("Preparando…"), tr("Preparando o trecho (separa a fala do clipe; leva alguns segundos)..."))
 
         def fabrica(cancelar):
             def calcular():
@@ -1353,7 +1496,8 @@ class PerguntarCamadas(QDialog):
             return _PreviaCalculada(calcular, cancelar)
         t = d.camadas["trechos"][i]
         if self.player.tocar(fabrica, max(0.0, float(t["ini_r"]) - 2.0)):
-            self.lbl_estado.setText((tr("Tocando como vai ficar: %s a %s (com 2 s antes e depois).") if modo == "resultado"
+            ui_curto(self.lbl_estado, "▶ " + (tr("Resultado") if modo == "resultado" else tr("Clipe")),
+                     (tr("Tocando como vai ficar: %s a %s (com 2 s antes e depois).") if modo == "resultado"
                                      else tr("Tocando o som do clipe: %s a %s (com 2 s antes e depois)."))
                                     % (core.fmt_tempo_curto(t["ini_r"]), core.fmt_tempo_curto(t["fim_r"])))
 
@@ -1385,7 +1529,7 @@ class EscolherExportacao(QDialog):
         self.resize(620, 0)
         self.itens = list(itens)
         lay = QVBoxLayout(self)
-        texto = QLabel(tr("Grava só o áudio, sem o vídeo. O arquivo começa no instante 0 do filme: uma faixa do filme "
+        texto = ui_curto(QLabel(""), "ⓘ", tr("Grava só o áudio, sem o vídeo. O arquivo começa no instante 0 do filme: uma faixa do filme "
                           "sai como ela é; uma dublagem ou música sai sincronizada, como vai no arquivo final "
                           "(com velocidade, trechos e o áudio original onde ela não tem o trecho)."))
         texto.setWordWrap(True)
@@ -1397,7 +1541,7 @@ class EscolherExportacao(QDialog):
         self.cmb_faixa.setCurrentIndex(max(0, min(int(escolhido), len(self.itens) - 1)))
         self.cmb_formato = QComboBox()
         for chave, rotulo in self.FORMATOS:
-            self.cmb_formato.addItem(tr(rotulo), chave)
+            ui_opcao(self.cmb_formato, {"flac": "FLAC", "wav": "WAV"}.get(chave) or tr("Original") + " (MKA)", chave, tr(rotulo))
         self.cmb_formato.setCurrentIndex(max(0, self.cmb_formato.findData(formato)))
         self.lbl_formato = QLabel()
         self.lbl_formato.setWordWrap(True)
@@ -1411,7 +1555,7 @@ class EscolherExportacao(QDialog):
         lay.addLayout(g)
         lay.addWidget(self.lbl_formato)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        bb.button(QDialogButtonBox.StandardButton.Ok).setText(tr("Escolher onde salvar..."))
+        ui_curto(bb.button(QDialogButtonBox.StandardButton.Ok), tr("Salvar…"), tr("Escolher onde salvar..."))
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
@@ -1419,7 +1563,9 @@ class EscolherExportacao(QDialog):
 
     def _explicar(self, *_):
         f = self.cmb_formato.currentData()
-        self.lbl_formato.setText({
+        curto = {"flac": tr("✓ sem perda"), "wav": tr("✓ sem compressão"),
+                 "original": tr("✓ cópia exata")}
+        ui_curto(self.lbl_formato, curto.get(f, ""), {
             "flac": tr("FLAC: as mesmas amostras da faixa (de uma fonte com perdas, como AC-3 ou DTS, as amostras "
                        "decodificadas dela), conferidas uma a uma."),
             "wav": tr("WAV: as mesmas amostras do FLAC, sem compressão (arquivo maior)."),
@@ -1453,7 +1599,7 @@ class EditarLegenda(QDialog):
         self.atraso.setSuffix(" ms")
         self.atraso.setValue(int(leg.atraso_ms))
         self.atraso.setToolTip(tr("Positivo: a legenda aparece mais tarde. Negativo: aparece mais cedo."))
-        self.forcada = QCheckBox(tr("Forçada (só as falas em outro idioma; aparece mesmo com a legenda desligada)"))
+        self.forcada = ui_curto(QCheckBox(""), tr("Forçada"), tr("Forçada (só as falas em outro idioma; aparece mesmo com a legenda desligada)"))
         self.forcada.setChecked(bool(leg.forcada))
         g.addWidget(QLabel(tr("Nome:")), 0, 0)
         g.addWidget(self.nome, 0, 1, 1, 3)
@@ -1510,7 +1656,7 @@ class LegendaDosTrechos(QDialog):
         self.player.falhou.connect(lambda m: self.lbl_estado.setText(tr("Não consegui tocar: %s") % m))
 
         lay = QVBoxLayout(self)
-        topo = QLabel(tr("As falas de uma legenda que você já tem (a do filme, no idioma original) que caem onde "
+        topo = ui_curto(QLabel(), d.nome + "  ⓘ", tr("As falas de uma legenda que você já tem (a do filme, no idioma original) que caem onde "
                          "\"%s\" não tem o trecho do filme: censura, corte diferente, começo ou fim que a dublagem "
                          "não tem. Só elas entram nesta legenda, cada uma no tempo exato do filme; no resto do filme "
                          "a dublagem fala e a legenda fica vazia.\n\nTraduza cada fala à mão (nada é traduzido "
@@ -1520,8 +1666,8 @@ class LegendaDosTrechos(QDialog):
         lay.addWidget(topo)
         g = QGridLayout()
         self.cmb_fonte = QComboBox()
-        self.cmb_fonte.setToolTip(tr("A legenda de onde vêm as falas (de preferência a do idioma original, completa, "
-                                     "não a forçada)"))
+        self.cmb_fonte.setToolTip(ui_dica(tr("A legenda de onde vêm as falas (de preferência a do idioma original, completa, "
+                                     "não a forçada)")))
         modelo = self.cmb_fonte.model()
         for i, f in enumerate(self.fontes):
             rot = f.get("rotulo") or os.path.basename(f.get("arquivo") or "")
@@ -1541,16 +1687,16 @@ class LegendaDosTrechos(QDialog):
         self.idioma = CampoIdioma(e.get("idioma") or "por", self)
         self.idioma.mudou.connect(lambda *_: self._atualizar_nome())
         self.ed_nome = QLineEdit(e.get("nome") or "")
-        self.chk_trad = QCheckBox(tr("Faixa com a tradução: forçada e padrão (aparece sozinha, só nesses trechos)"))
+        self.chk_trad = ui_curto(QCheckBox(""), tr("Tradução ★"), tr("Faixa com a tradução: forçada e padrão (aparece sozinha, só nesses trechos)"))
         self.chk_trad.setChecked(bool(e.get("traducao", True)))
-        self.chk_orig = QCheckBox(tr("Faixa com o original só nesses trechos (como está na legenda escolhida; "
+        self.chk_orig = ui_curto(QCheckBox(""), tr("Original"), tr("Faixa com o original só nesses trechos (como está na legenda escolhida; "
                                      "imagem continua imagem)"))
         self.chk_orig.setChecked(bool(e.get("original", False)))
-        g.addWidget(QLabel(tr("Falas de:")), 0, 0)
+        g.addWidget(ui_curto(QLabel(""), tr("Fonte"), tr("Falas de:")), 0, 0)
         g.addWidget(self.cmb_fonte, 0, 1, 1, 3)
-        g.addWidget(QLabel(tr("Traduzir para:")), 1, 0)
+        g.addWidget(ui_curto(QLabel(""), tr("Idioma"), tr("Traduzir para:")), 1, 0)
         g.addWidget(self.idioma, 1, 1)
-        g.addWidget(QLabel(tr("Nome da faixa:")), 1, 2)
+        g.addWidget(ui_curto(QLabel(""), tr("Nome"), tr("Nome da faixa:")), 1, 2)
         g.addWidget(self.ed_nome, 1, 3)
         g.setColumnStretch(3, 1)
         lay.addLayout(g)
@@ -1597,27 +1743,28 @@ class LegendaDosTrechos(QDialog):
         le.addWidget(self.txt_orig)
         le.addWidget(QLabel(tr("Tradução:")))
         self.ed_trad = QPlainTextEdit()
-        self.ed_trad.setPlaceholderText(tr("Digite a tradução desta fala (uma ou duas linhas, como na legenda). "
-                                           "Ctrl+Enter: guardar e ir para a próxima."))
+        self.ed_trad.setPlaceholderText(tr("Tradução") + " · Ctrl+Enter ▶")
+        self.ed_trad.setToolTip(ui_dica(tr("Digite a tradução desta fala (uma ou duas linhas, como na legenda). "
+                                           "Ctrl+Enter: guardar e ir para a próxima.")))
         self.ed_trad.setMaximumHeight(110)
         self.ed_trad.textChanged.connect(self._ao_editar)
         le.addWidget(self.ed_trad)
         linha = QHBoxLayout()
-        self.b_copiar = QPushButton(tr("Copiar o original"))
-        self.b_copiar.setToolTip(tr("Põe o texto original no campo da tradução, para editar por cima"))
+        self.b_copiar = ui_curto(QPushButton(""), tr("Copiar"), tr("Copiar o original"))
+        self.b_copiar.setToolTip(ui_dica((tr("Copiar o original")) + "\n" + (tr("Põe o texto original no campo da tradução, para editar por cima"))))
         self.b_copiar.clicked.connect(self._copiar_original)
-        self.b_ouvir = QPushButton(tr("Ouvir o original"))
-        self.b_ouvir.setToolTip(tr("Toca esta fala no áudio original do filme (com meio segundo antes e depois)"))
+        self.b_ouvir = ui_curto(QPushButton(""), tr("▶ Original"), tr("Ouvir o original"))
+        self.b_ouvir.setToolTip(ui_dica((tr("Ouvir o original")) + "\n" + (tr("Toca esta fala no áudio original do filme (com meio segundo antes e depois)"))))
         self.b_ouvir.clicked.connect(lambda *_: self._ouvir("filme"))
-        self.b_ouvir_dub = QPushButton(tr("Ouvir como fica"))
-        self.b_ouvir_dub.setToolTip(tr("Toca a dublagem montada em volta desta fala (2 s antes e depois): dá para "
-                                       "ouvir onde ela some e o trecho começa"))
+        self.b_ouvir_dub = ui_curto(QPushButton(""), tr("▶ Resultado"), tr("Ouvir como fica"))
+        self.b_ouvir_dub.setToolTip(ui_dica((tr("Ouvir como fica")) + "\n" + (tr("Toca a dublagem montada em volta desta fala (2 s antes e depois): dá para "
+                                       "ouvir onde ela some e o trecho começa"))))
         self.b_ouvir_dub.clicked.connect(lambda *_: self._ouvir("dub"))
         self.b_parar = QPushButton(tr("Parar"))
         self.b_parar.clicked.connect(lambda *_: self.player.parar())
-        self.b_ant = QPushButton("◀ " + tr("Anterior"))
+        self.b_ant = ui_curto(QPushButton(), "◀", tr("Anterior"))
         self.b_ant.clicked.connect(lambda *_: self._andar(-1))
-        self.b_prox = QPushButton(tr("Próxima") + " ▶")
+        self.b_prox = ui_curto(QPushButton(), "▶", tr("Próxima"))
         self.b_prox.clicked.connect(lambda *_: self._andar(1))
         for b in (self.b_copiar, self.b_ouvir, self.b_ouvir_dub, self.b_parar):
             linha.addWidget(b)
@@ -1679,14 +1826,15 @@ class LegendaDosTrechos(QDialog):
         self._preencher()
         self._mostrar(-1, forcar=True)
         if fonte is None:
-            self.lbl_estado.setText(tr("Nenhuma legenda que dê para ler. Use uma de texto (SRT, ASS...) ou a PGS do "
+            ui_curto(self.lbl_estado, tr("✗ Sem legenda legível"), tr("Nenhuma legenda que dê para ler. Use uma de texto (SRT, ASS...) ou a PGS do "
                                        "Blu-ray (.sup); VobSub (DVD) e DVB não dá para ler. Adicione a legenda no "
                                        "idioma original em \"Adicionar legenda...\" e abra de novo."))
             self._atualizar_botoes()
             return
         estado = {"fonte": dict(fonte), "itens": self._itens_estado}
         film, d, ferr = self.film, self.d, self.ferr
-        self.lbl_estado.setText(tr("Lendo a legenda (%s)...") % (fonte.get("rotulo") or fonte.get("codec")))
+        ui_curto(self.lbl_estado, tr("⟳ Lendo…"),
+                 tr("Lendo a legenda (%s)...") % (fonte.get("rotulo") or fonte.get("codec")))
         self._t_leitura = time.monotonic()
         self._atualizar_botoes()
 
@@ -1736,12 +1884,16 @@ class LegendaDosTrechos(QDialog):
         self.tipo, self.itens, self.conj, self.buracos = r
         self._preencher()
         dentro = [i for i, it in enumerate(self.itens) if it["incluir"]]
+        curto = "✓ 0"
         if not self.buracos:
             txt = tr("Com a sincronia de agora, \"%s\" cobre o filme inteiro: não há trechos sem dublagem.") % \
                 self.d.nome
         elif not self.itens:
+            curto = tr("%d trecho(s) · 0 falas") % len(self.buracos)
             txt = tr("Nenhuma fala desta legenda cai nos %d trecho(s) sem dublagem.") % len(self.buracos)
         else:
+            curto = tr("%d trecho(s) · %.1f s · %d falas · %d ✓") % (
+                len(self.buracos), sum(b - a for a, b in self.buracos), len(self.itens), len(dentro))
             txt = tr("%d trecho(s) sem dublagem (%.1f s); %d fala(s) da legenda perto deles, %d marcada(s) para "
                      "entrar (a regra: metade da fala, ou 1 s dela, num trecho sem dublagem; mude a marca se "
                      "precisar).") % (len(self.buracos), sum(b - a for a, b in self.buracos), len(self.itens),
@@ -1749,7 +1901,7 @@ class LegendaDosTrechos(QDialog):
             if self.tipo == "pgs":
                 txt += " " + tr("Esta legenda é em imagem (Blu-ray): leia a fala na imagem e digite a tradução.")
         txt += " " + tr("(lida em %.1f s)") % max(0.0, time.monotonic() - getattr(self, "_t_leitura", time.monotonic()))
-        self.lbl_estado.setText(txt)
+        ui_curto(self.lbl_estado, curto, txt)
         if self.itens:
             alvo = dentro[0] if dentro else 0
             self.tab.setCurrentCell(alvo, self.COL_TRAD)
@@ -1837,7 +1989,7 @@ class LegendaDosTrechos(QDialog):
             txt += " " + tr("Faltam %d: sem tradução, as em imagem ficam de fora da faixa da tradução.") % falta
         elif falta:
             txt += " " + tr("Faltam %d: sem tradução, entram com o texto original.") % falta
-        self.lbl_conta.setText(txt)
+        ui_curto(self.lbl_conta, "%s %d/%d" % ("✓" if not falta else "✎", feitas, len(marcadas)), txt)
 
     # ------------------------------------------------ o editor de uma fala
     def _mostrar(self, r, forcar=False):
@@ -1848,7 +2000,7 @@ class LegendaDosTrechos(QDialog):
         tem = self._linha >= 0
         self.ed_trad.blockSignals(True)
         if not tem:
-            self.lbl_fala.setText(tr("Escolha uma fala na lista."))
+            ui_curto(self.lbl_fala, "–", tr("Escolha uma fala na lista."))
             self.img_orig.clear()
             self.img_orig.setVisible(False)
             self.txt_orig.setPlainText("")
@@ -1887,7 +2039,9 @@ class LegendaDosTrechos(QDialog):
             return
         it = self.itens[self._linha]
         f = it["fala"]
-        self.lbl_fala.setText(tr("Fala %d de %d: %s a %s (%.2f s; %.2f s num trecho sem dublagem)%s") % (
+        ui_curto(self.lbl_fala, "%d/%d · %s – %s%s" % (self._linha + 1, len(self.itens), fmt_tempo_ms(f.ini),
+                                                       fmt_tempo_ms(f.fim), "" if it["incluir"] else " · ✗"),
+                 tr("Fala %d de %d: %s a %s (%.2f s; %.2f s num trecho sem dublagem)%s") % (
             self._linha + 1, len(self.itens), fmt_tempo_ms(f.ini), fmt_tempo_ms(f.fim), f.fim - f.ini, it["dentro"],
             "" if it["incluir"] else "  —  " + tr("desmarcada: não entra")))
 
@@ -1949,7 +2103,8 @@ class LegendaDosTrechos(QDialog):
         if fabrica is None:
             return
         if self.player.tocar(fabrica, t0):
-            self.lbl_estado.setText((tr("Tocando o original: %s a %s.") if modo == "filme" else
+            ui_curto(self.lbl_estado, tr("▶ Original") if modo == "filme" else tr("▶ Resultado"),
+                     (tr("Tocando o original: %s a %s.") if modo == "filme" else
                                      tr("Tocando a dublagem montada: %s a %s.")) % (fmt_tempo_ms(t0),
                                                                                     fmt_tempo_ms(t1)))
 
@@ -2014,7 +2169,7 @@ class EscolherPlaylist(QDialog):
         self.setMinimumWidth(960)
         self.lista = list(lista)
         lay = QVBoxLayout(self)
-        topo = QLabel(tr("Disco: %s\n\nCada versão do filme (cinema, do diretor, estendida...) é uma playlist. As "
+        topo = ui_curto(QLabel(), nome_disco + "  ⓘ", tr("Disco: %s\n\nCada versão do filme (cinema, do diretor, estendida...) é uma playlist. As "
                          "recomendadas (★) têm conteúdo próprio; as outras repetem uma delas ou são curtas (menus, "
                          "avisos). A escolhida vira um MKV, sem recodificar nada, e ele é aberto como o filme.")
                       % nome_disco)
@@ -2048,15 +2203,16 @@ class EscolherPlaylist(QDialog):
         self.tab.setColumnWidth(5, min(self.tab.columnWidth(5), 440))
         self.tab.cellDoubleClicked.connect(lambda r, _c: self.accept() if not self.lista[r]["falta"] else None)
         lay.addWidget(self.tab)
-        self.chk_todas = QCheckBox(tr("Mostrar também as repetidas e as curtas"))
+        self.chk_todas = ui_curto(QCheckBox(""), tr("Mostrar todas"), tr("Mostrar também as repetidas e as curtas"))
         self.chk_todas.toggled.connect(self._filtrar)
         lay.addWidget(self.chk_todas)
-        self.chk_conferir = QCheckBox(tr("Conferir o MKV com o disco depois de juntar (lê o disco de novo: mais lento, "
+        self.chk_conferir = ui_curto(QCheckBox(""), tr("Conferir"), tr("Conferir o MKV com o disco depois de juntar (lê o disco de novo: mais lento, "
                                          "mas prova que nenhum quadro nem amostra se perdeu)"))
         self.chk_conferir.setChecked(True)
         lay.addWidget(self.chk_conferir)
         bb = QDialogButtonBox()
-        self.b_ok = bb.addButton(tr("Juntar esta playlist num MKV"), QDialogButtonBox.ButtonRole.AcceptRole)
+        self.b_ok = ui_botao(bb.addButton(tr("Juntar"), QDialogButtonBox.ButtonRole.AcceptRole),
+                             tr("Juntar esta playlist num MKV"))
         bb.addButton(tr("Cancelar"), QDialogButtonBox.ButtonRole.RejectRole)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
@@ -2121,6 +2277,7 @@ class Janela(QMainWindow):
         self.proporcao = ""                 # 1.6.2: proporcao da imagem no arquivo final ("" = como no filme)
         self._avisos_de_fade = set()        # faixas (id) ja avisadas por _avisar_fade_ignorado
         self.film = None
+        self._leitor_mini = None
         self.dubs = []
         self._envs = {}                 # (caminho, faixa) -> onda (parcial ou completa)
         self._completas = set()         # chaves cuja onda ja esta completa
@@ -2182,7 +2339,7 @@ class Janela(QMainWindow):
                                    "mede essa variação no clipe e a música em alta qualidade acompanha, como uma fita: "
                                    "fica no lugar do começo ao fim."),
         ("b_fita", "setToolTip", "Mede de novo a velocidade da fita no clipe, com a sincronia atual"),
-        ("b_camadas", "setText", "Falas do clipe..."),
+        ("b_camadas", "setAccessibleName", "Falas do clipe..."),
         ("b_camadas", "setToolTip", "Procura no som do clipe falas (e outros sons) que a master não tem e pergunta "
                                     "quais devem ficar por cima da música"),
         ("cmb_pontas", "setToolTip", "Preservar a master: ela entra inteira; só onde o VÍDEO a corta (ele começa no "
@@ -2212,10 +2369,9 @@ class Janela(QMainWindow):
         for nome, metodo, chave in self._ROTULOS_MUSICA:
             w = getattr(self, nome, None)
             if w is not None:
-                getattr(w, metodo)(tr(chave))
+                getattr(w, metodo)(ui_dica(tr(chave)) if metodo == "setToolTip" else tr(chave))
         if hasattr(self, "cmb_pontas"):
-            for k in range(self.cmb_pontas.count()):
-                self.cmb_pontas.setItemText(k, tr(dict(MODOS_PONTAS)[self.cmb_pontas.itemData(k)]))
+            opcoes_pontas(self.cmb_pontas)
 
     def _acao(self, texto, slot, atalho=None, icone=None, dica=None):
         a = QAction(texto, self)
@@ -2223,8 +2379,7 @@ class Janela(QMainWindow):
             a.setIcon(self.style().standardIcon(icone))
         if atalho:
             a.setShortcut(QKeySequence(atalho))
-        if dica:
-            a.setToolTip(dica)
+        a.setToolTip(ui_dica(texto.rstrip(".") + (" (%s)" % atalho if atalho else "") + ("\n" + dica if dica else "")))
         a.triggered.connect(slot)
         return a
 
@@ -2243,6 +2398,11 @@ class Janela(QMainWindow):
                                        S.SP_MediaVolume,
                                        tr("Videoclipe: a música em alta qualidade (FLAC, MP3...) no lugar do som ruim do "
                                           "clipe"))
+        self.a_add_album = self._acao(tr("Adicionar álbum (pasta)..."), self.acao_adicionar_album, "Ctrl+Shift+L",
+                                      S.SP_DirOpenIcon,
+                                      tr("Um álbum inteiro (uma pasta com as faixas, um ou mais discos), por exemplo o "
+                                         "áudio de um show: as faixas são juntadas sem perdas e cada uma é achada no "
+                                         "vídeo"))
         self.a_rem = self._acao(tr("Remover"), self.acao_remover, "Del", S.SP_TrashIcon)
         self.a_add_leg = self._acao(tr("Adicionar legenda..."), self.acao_add_legenda, "Ctrl+L",
                                     S.SP_FileDialogContentsView,
@@ -2338,7 +2498,7 @@ class Janela(QMainWindow):
         m.addSeparator()
         m.addAction(self.a_sair)
         m = mb.addMenu(tr("Dublagens"))
-        for a in (self.a_add, self.a_add_musica, self.a_rem, self.a_sobe, self.a_desce):
+        for a in (self.a_add, self.a_add_musica, self.a_add_album, self.a_rem, self.a_sobe, self.a_desce):
             m.addAction(a)
         m.addSeparator()
         m.addAction(self.a_add_leg)
@@ -2391,6 +2551,12 @@ class Janela(QMainWindow):
         tb = QToolBar(tr("Principal"))
         tb.setMovable(False)
         tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.a_tocar.setIconText(tr("Ouvir"))
+        for a, curto in ((self.a_abrir, tr("Filme")), (self.a_add, tr("+ Dublagem")),
+                         (self.a_add_musica, tr("+ Música")), (self.a_add_leg, tr("+ Legenda")),
+                         (self.a_det, tr("Detectar")), (self.a_teste, tr("Teste")), (self.a_final, tr("Gerar")),
+                         (self.a_cancel, tr("Cancelar"))):
+            a.setIconText(curto)                                # na barra, so 1 palavra; no menu, o nome inteiro
         for a in (self.a_abrir, self.a_add, self.a_add_musica, self.a_add_leg, self.a_rem):
             tb.addAction(a)
         tb.addSeparator()
@@ -2429,8 +2595,9 @@ class Janela(QMainWindow):
     def _criar_central(self):
         # ---- lista de dublagens
         self.tab = QTableWidget(0, 6)
-        self.tab.setHorizontalHeaderLabels(["#", tr("Nome"), tr("Origem"), tr("Atraso (ms)"), tr("Padrão"),
+        self.tab.setHorizontalHeaderLabels(["#", tr("Nome"), tr("Origem"), "ms", tr("Padrão"),
                                             tr("Status")])
+        ui_colunas(self.tab, {3: tr("Atraso (ms)")})
         self.tab.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.tab.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tab.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -2446,7 +2613,7 @@ class Janela(QMainWindow):
         self.tab.itemSelectionChanged.connect(self._ao_selecionar)
 
         # ---- editor da dublagem selecionada (estilo "Show / Duration / Text" do Subtitle Edit)
-        box = QGroupBox(tr("Dublagem selecionada"))
+        box = QGroupBox(tr("Dublagem"))
         g = QGridLayout(box)
         self.ed_nome = QLineEdit()
         self.ed_nome.textEdited.connect(self._ed_nome)
@@ -2457,75 +2624,75 @@ class Janela(QMainWindow):
         self.sp_atraso.setSingleStep(10)
         self.sp_atraso.setSuffix(" ms")
         self.sp_atraso.valueChanged.connect(self._ed_atraso)
-        self.chk_padrao = QCheckBox(tr("Faixa padrão (toca sozinha)"))
+        self.chk_padrao = ui_curto(QCheckBox(""), tr("Padrão"), tr("Faixa padrão (toca sozinha)"))
         self.chk_padrao.toggled.connect(self._ed_padrao)
         self.cmb_tipo = QComboBox()
-        self.cmb_tipo.addItem(fluxo.nome(fluxo.DUBLAGEM), fluxo.DUBLAGEM)
-        self.cmb_tipo.addItem(fluxo.nome(fluxo.MUSICA), fluxo.MUSICA)
-        self.cmb_tipo.addItem(tr("Show / Ao vivo"), fluxo.SHOW)             # 1.7: musica ao vivo
-        self.cmb_tipo.setToolTip(tr("O fluxo desta faixa, escolhido no assistente de entrada. Dublagem: fala por cima do "
+        self.cmb_tipo.addItem(tr("Dublagem"), fluxo.DUBLAGEM)
+        self.cmb_tipo.addItem(tr("Música"), fluxo.MUSICA)
+        self.cmb_tipo.addItem(tr("Show"), fluxo.SHOW)             # 1.7: musica ao vivo
+        self.cmb_tipo.setToolTip(ui_dica(tr("O fluxo desta faixa, escolhido no assistente de entrada. Dublagem: fala por cima do "
                                     "filme. Música: a mesma gravação do videoclipe em alta qualidade. Trocar o fluxo "
-                                    "apaga a sincronia já medida (cada fluxo mede e monta de um jeito)."))
+                                    "apaga a sincronia já medida (cada fluxo mede e monta de um jeito).")))
         self.cmb_tipo.currentIndexChanged.connect(self._ed_tipo)
         self.cmb_pontas = QComboBox()
-        for chave, texto in MODOS_PONTAS:
-            self.cmb_pontas.addItem(tr(texto), chave)
-        self.cmb_pontas.setToolTip(tr("Preservar a master: ela entra inteira; só onde o VÍDEO a corta (ele começa no "
+        opcoes_pontas(self.cmb_pontas)
+        self.cmb_pontas.setToolTip(ui_dica(tr("Preservar a master: ela entra inteira; só onde o VÍDEO a corta (ele começa no "
                                       "meio dela, ou acaba antes) a música aparece ou some como no clipe.\nSeguir "
                                       "sempre: a música aparece e some junto com o clipe, mesmo onde a master "
-                                      "continuaria (por exemplo, sob a vinheta da TV)."))
+                                      "continuaria (por exemplo, sob a vinheta da TV).")))
         self.cmb_pontas.currentIndexChanged.connect(self._ed_pontas)
         self.lbl_pontas = QLabel("-")
         self.lbl_pontas.setWordWrap(True)
-        self.b_pontas = QPushButton(tr("Medir de novo"))
-        self.b_pontas.setToolTip(tr("Mede de novo as pontas no clipe, com a sincronia atual"))
+        self.b_pontas = ui_curto(QPushButton(""), tr("⟳ Medir"), tr("Medir de novo"))
+        self.b_pontas.setToolTip(ui_dica((tr("Medir de novo")) + "\n" + (tr("Mede de novo as pontas no clipe, com a sincronia atual"))))
         self.b_pontas.clicked.connect(self.acao_pontas)
-        self.chk_fita = QCheckBox(tr("Seguir a velocidade da fita (VHS)"))
-        self.chk_fita.setToolTip(tr("Numa fita a velocidade varia um pouco e devagar ao longo da música. O EternalDub "
+        self.chk_fita = ui_curto(QCheckBox(""), tr("Seguir"), tr("Seguir a velocidade da fita (VHS)"))
+        self.chk_fita.setToolTip(ui_dica((tr("Seguir a velocidade da fita (VHS)")) + "\n" + (tr("Numa fita a velocidade varia um pouco e devagar ao longo da música. O EternalDub "
                                     "mede essa variação no clipe e a música em alta qualidade acompanha, como uma fita: "
-                                    "fica no lugar do começo ao fim."))
+                                    "fica no lugar do começo ao fim."))))
         self.chk_fita.toggled.connect(self._ed_fita)
         self.lbl_fita = QLabel("-")
         self.lbl_fita.setWordWrap(True)
-        self.b_fita = QPushButton(tr("Medir de novo"))
-        self.b_fita.setToolTip(tr("Mede de novo a velocidade da fita no clipe, com a sincronia atual"))
+        self.b_fita = ui_curto(QPushButton(""), tr("⟳ Medir"), tr("Medir de novo"))
+        self.b_fita.setToolTip(ui_dica((tr("Medir de novo")) + "\n" + (tr("Mede de novo a velocidade da fita no clipe, com a sincronia atual"))))
         self.b_fita.clicked.connect(self.acao_fita)
         self.lbl_camadas = QLabel("-")
         self.lbl_camadas.setWordWrap(True)
-        self.b_camadas = QPushButton(tr("Falas do clipe..."))
-        self.b_camadas.setToolTip(tr("Procura no som do clipe falas (e outros sons) que a master não tem e pergunta "
-                                     "quais devem ficar por cima da música"))
+        self.b_camadas = ui_curto(QPushButton(), tr("Falas…"), tr("Falas do clipe..."))
+        self.b_camadas.setToolTip(ui_dica(tr("Procura no som do clipe falas (e outros sons) que a master não tem e pergunta "
+                                     "quais devem ficar por cima da música")))
         self.b_camadas.clicked.connect(self.acao_camadas)
         self.lbl_origem = QLabel("-")
         self.lbl_origem.setWordWrap(True)
         self.lbl_vel = QLabel("-")
         self.lbl_vel.setWordWrap(True)
         # 1.6.8: onde a dublagem nao tem o trecho do filme (censura, corte diferente), o audio original
-        self.chk_preservar = QCheckBox(tr("Onde a dublagem não tem o trecho, usar o áudio original"))
-        self.chk_preservar.setToolTip(tr("Censura, corte diferente, começo ou fim que a dublagem não tem: em vez de "
+        self.chk_preservar = QCheckBox(tr("Usar original"))
+        self.chk_preservar.setToolTip(ui_dica(tr("Censura, corte diferente, começo ou fim que a dublagem não tem: em vez de "
                                         "silêncio, entra o áudio do filme no idioma original, no lugar exato (a mesma "
                                         "linha do tempo do filme). Vale para a dublagem montada (velocidade corrigida "
                                         "ou sincronia por trechos); o resto da dublagem fica amostra por amostra como "
-                                        "antes."))
+                                        "antes.")))
         self.chk_preservar.toggled.connect(self._ed_original)
         self.cmb_faixa_original = QComboBox()
-        self.cmb_faixa_original.setToolTip(tr("Faixa do filme usada nesses trechos (automático: a faixa de referência, se for "
-                                        "a do idioma original)"))
+        self.cmb_faixa_original.setToolTip(ui_dica(tr("Faixa do filme usada nesses trechos (automático: a faixa de referência, se for "
+                                        "a do idioma original)")))
         self.cmb_faixa_original.currentIndexChanged.connect(self._ed_original_faixa)
-        self.chk_igualar = QCheckBox(tr("Igualar o volume ao da dublagem"))
-        self.chk_igualar.setToolTip(tr("Mede a diferença de volume entre a dublagem e o original onde os dois tocam "
+        self.chk_igualar = QCheckBox(tr("Igualar volume"))
+        self.chk_igualar.setToolTip(ui_dica(tr("Mede a diferença de volume entre a dublagem e o original onde os dois tocam "
                                        "juntos e leva o original ao volume dela (sem distorcer). Desligado: as "
-                                       "amostras do original, sem mudança nenhuma."))
+                                       "amostras do original, sem mudança nenhuma.")))
         self.chk_igualar.toggled.connect(self._ed_igualar)
         self.lbl_preservar = QLabel("-")
         self.lbl_preservar.setWordWrap(True)
         # 1.6.9: a legenda so com as falas desses trechos (para traduzir a mao)
-        self.b_leg_trechos = QPushButton(tr("Legenda desses trechos..."))
-        self.b_leg_trechos.setToolTip(tr("Faz uma legenda só com as falas dos trechos que a dublagem não tem (a partir "
+        self.b_leg_trechos = ui_curto(QPushButton(""), tr("Legenda…"), tr("Legenda desses trechos..."))
+        self.b_leg_trechos.setToolTip(ui_dica((tr("Legenda desses trechos...")) + "\n" + (tr("Faz uma legenda só com as falas dos trechos que a dublagem não tem (a partir "
                                          "de uma legenda que o filme já tem, no idioma original) e deixa traduzir "
                                          "cada fala à mão. Ela entra forçada e padrão: aparece sozinha só nesses "
-                                         "trechos."))
+                                         "trechos."))))
         self.b_leg_trechos.clicked.connect(self.acao_legenda_trechos)
+        g.setColumnStretch(1, 1)
         g.addWidget(QLabel(tr("Nome")), 0, 0)
         g.addWidget(self.ed_nome, 0, 1, 1, 5)
         g.addWidget(QLabel(tr("Idioma")), 0, 6)
@@ -2598,13 +2765,13 @@ class Janela(QMainWindow):
         g.addWidget(self.lbl_preservar_tit, 8, 0)
         g.addWidget(caixa_original, 8, 1, 1, 7)
         linha = QHBoxLayout()
-        self.b_det = QPushButton(tr("Detectar atraso (F5)"))
+        self.b_det = ui_curto(QPushButton(""), tr("Detectar"), tr("Detectar atraso (F5)"))
         self.b_det.clicked.connect(self.acao_detectar)
-        self.b_det2 = QPushButton(tr("Detectar usando outra faixa do arquivo..."))
+        self.b_det2 = ui_curto(QPushButton(), tr("Outra faixa…"), tr("Detectar usando outra faixa do arquivo..."))
         self.b_det2.clicked.connect(self.acao_detectar_faixa_arquivo)
-        self.b_mapa = QPushButton(tr("Sincronizar trecho por trecho..."))
-        self.b_mapa.setToolTip(tr("Para versões com cortes diferentes: mede o atraso a cada segundo e monta a "
-                                  "dublagem pedaço por pedaço"))
+        self.b_mapa = QPushButton(tr("Por trechos…"))
+        self.b_mapa.setToolTip(ui_dica(tr("Para versões com cortes diferentes: mede o atraso a cada segundo e monta a "
+                                  "dublagem pedaço por pedaço")))
         self.b_mapa.clicked.connect(self.acao_mapear)
         linha.addWidget(self.b_det)
         linha.addWidget(self.b_det2)
@@ -2626,13 +2793,14 @@ class Janela(QMainWindow):
         self.abas = QTabWidget()
         self.abas.addTab(pf, tr("Arquivo final"))
         self.abas.addTab(self._criar_painel_emendas(), tr("Emendas"))
-        self.abas.addTab(self.txt_log, tr("Registro"))
+        aba_registro(self.abas, self.abas.addTab(self.txt_log, tr("Registro")), self.txt_log, tr("Registro"))
 
         topo = QSplitter(Qt.Orientation.Horizontal)
         topo.addWidget(esq)
         topo.addWidget(self.abas)
         topo.setStretchFactor(0, 1)
         topo.setStretchFactor(1, 1)
+        topo.setSizes([704, 520])                   # (a mesma divisao de antes: os textos curtos pedem menos largura)
 
         # ---- onda
         self.onda = OndaWidget()
@@ -2650,7 +2818,7 @@ class Janela(QMainWindow):
         lb = QVBoxLayout(baixo)
         lb.setContentsMargins(0, 0, 0, 0)
         lb.addWidget(self.onda, 1)
-        dica = QLabel(tr("Roda do mouse = zoom  |  arraste a faixa LARANJA = atraso (Ctrl = só o trecho)  |  "
+        dica = ui_curto(QLabel(""), tr("ⓘ Zoom · Atraso · Emenda · F8"), tr("Roda do mouse = zoom  |  arraste a faixa LARANJA = atraso (Ctrl = só o trecho)  |  "
                          "arraste uma linha VERMELHA = move a emenda  |  clique na régua + F8 = ouvir daí  |  "
                          "botão direito = mais opções  |  Home = início"))
         dica.setStyleSheet("color: #999; padding: 2px 6px;")
@@ -2675,29 +2843,36 @@ class Janela(QMainWindow):
         """
         pf = QWidget()
         lf = QVBoxLayout(pf)
-        self.lbl_filme = QLabel(tr("Nenhum filme aberto. Arraste o .mkv para a janela."))
+        self.lbl_filme = ui_curto(QLabel(""), tr("Arraste um filme"), tr("Nenhum filme aberto. Arraste o .mkv para a janela."))
         self.lbl_filme.setWordWrap(True)
+        self.lbl_mini = QLabel()                    # miniatura do filme (aparece quando o FFmpeg entrega o quadro)
+        self.lbl_mini.setVisible(False)
         self.lbl_manter = QLabel("")
         self.lbl_manter.setWordWrap(True)
-        lf.addWidget(self.lbl_filme)
-        lf.addWidget(self.lbl_manter)
+        topo = QHBoxLayout()
+        topo.addWidget(self.lbl_mini)
+        nomes = QVBoxLayout()
+        nomes.addWidget(self.lbl_filme)
+        nomes.addWidget(self.lbl_manter)
+        topo.addLayout(nomes, 1)
+        lf.addLayout(topo)
         linha = QHBoxLayout()
-        self.b_marcar = QPushButton(tr("Marcar tudo"))
-        self.b_marcar.setToolTip(tr("Põe no arquivo final todas as faixas do filme"))
+        self.b_marcar = ui_curto(QPushButton(""), tr("Marcar"), tr("Marcar tudo"))
+        self.b_marcar.setToolTip(ui_dica((tr("Marcar tudo")) + "\n" + (tr("Põe no arquivo final todas as faixas do filme"))))
         self.b_marcar.clicked.connect(lambda *_: self._marcar_saida(True))
-        self.b_desmarcar = QPushButton(tr("Desmarcar tudo"))
-        self.b_desmarcar.setToolTip(tr("Tira do arquivo final todos os áudios e legendas do filme (o vídeo "
-                                       "continua; dublagens e legendas adicionadas também)"))
+        self.b_desmarcar = ui_curto(QPushButton(""), tr("Desmarcar"), tr("Desmarcar tudo"))
+        self.b_desmarcar.setToolTip(ui_dica((tr("Desmarcar tudo")) + "\n" + (tr("Tira do arquivo final todos os áudios e legendas do filme (o vídeo "
+                                       "continua; dublagens e legendas adicionadas também)"))))
         self.b_desmarcar.clicked.connect(lambda *_: self._marcar_saida(False))
-        self.b_saida_sobe = QPushButton("▲ " + tr("Subir"))
+        self.b_saida_sobe = ui_curto(QPushButton(), "▲", tr("Subir"))
         self.b_saida_sobe.setToolTip(tr("Sobe a faixa escolhida (entre as do mesmo tipo)"))
         self.b_saida_sobe.clicked.connect(lambda *_: self._mover_saida(-1))
-        self.b_saida_desce = QPushButton("▼ " + tr("Descer"))
+        self.b_saida_desce = ui_curto(QPushButton(), "▼", tr("Descer"))
         self.b_saida_desce.setToolTip(tr("Desce a faixa escolhida (entre as do mesmo tipo)"))
         self.b_saida_desce.clicked.connect(lambda *_: self._mover_saida(1))
         self.b_idioma_saida = QPushButton(tr("Idioma..."))
-        self.b_idioma_saida.setToolTip(tr("Define o idioma da faixa escolhida do filme (gravado no arquivo final; o "
-                                          "arquivo original não é alterado)"))
+        self.b_idioma_saida.setToolTip(ui_dica(tr("Define o idioma da faixa escolhida do filme (gravado no arquivo final; o "
+                                          "arquivo original não é alterado)")))
         self.b_idioma_saida.clicked.connect(self.acao_idioma_da_faixa)
         for b in (self.b_marcar, self.b_desmarcar, self.b_saida_sobe, self.b_saida_desce, self.b_idioma_saida):
             linha.addWidget(b)
@@ -2712,61 +2887,61 @@ class Janela(QMainWindow):
         self.tab_filme.verticalHeader().setVisible(False)
         self.tab_filme.verticalHeader().setDefaultSectionSize(24)
         self.tab_filme.horizontalHeader().setStretchLastSection(True)
-        self.tab_filme.setToolTip(tr("Marque o que entra no arquivo final; Subir/Descer mudam a ordem; 'Padrão' é a "
+        self.tab_filme.setToolTip(ui_dica(tr("Marque o que entra no arquivo final; Subir/Descer mudam a ordem; 'Padrão' é a "
                                      "faixa que toca (ou aparece) sozinha. Clique duas vezes numa legenda "
-                                     "adicionada para editar."))
+                                     "adicionada para editar.")))
         self.tab_filme.itemChanged.connect(self._ao_mudar_item_saida)
         self.tab_filme.itemSelectionChanged.connect(self._atualizar_estado)
         self.tab_filme.itemDoubleClicked.connect(self._ao_duplo_clique_saida)
         lf.addWidget(self.tab_filme, 1)
         linha = QHBoxLayout()
-        self.b_leg_add = QPushButton(tr("Adicionar legenda..."))
+        self.b_leg_add = ui_curto(QPushButton(), tr("+ Legenda"), tr("Adicionar legenda..."))
         self.b_leg_add.setToolTip(tr("Legenda externa (.srt, .ass, .sup...) ou uma faixa de legenda de outro arquivo"))
         self.b_leg_add.clicked.connect(self.acao_add_legenda)
-        self.b_leg_editar = QPushButton(tr("Editar legenda..."))
+        self.b_leg_editar = ui_curto(QPushButton(""), tr("Editar…"), tr("Editar legenda..."))
         self.b_leg_editar.clicked.connect(self.acao_editar_legenda)
-        self.b_leg_rem = QPushButton(tr("Remover legenda"))
+        self.b_leg_rem = ui_curto(QPushButton(""), tr("Remover"), tr("Remover legenda"))
         self.b_leg_rem.clicked.connect(self.acao_remover_legenda)
         for b in (self.b_leg_add, self.b_leg_editar, self.b_leg_rem):
             linha.addWidget(b)
         linha.addStretch(1)
         lf.addLayout(linha)
         g = QGridLayout()
-        g.addWidget(QLabel(tr("Idioma original:")), 0, 0)
+        g.addWidget(ui_curto(QLabel(""), tr("Original"), tr("Idioma original:")), 0, 0)
         self.cmb_original = QComboBox()
         self.cmb_original.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        self.cmb_original.setToolTip(tr("Idioma em que o filme foi feito; a faixa principal dele fica logo depois "
-                                        "do áudio PT-BR"))
+        self.cmb_original.setToolTip(ui_dica(tr("Idioma em que o filme foi feito; a faixa principal dele fica logo depois "
+                                        "do áudio PT-BR")))
         self.cmb_original.currentIndexChanged.connect(self._ao_mudar_idioma_original)
         linha = QHBoxLayout()
         linha.addWidget(self.cmb_original)
-        self.b_padrao_saida = QPushButton(tr("Aplicar o padrão BDRemux PT-BR"))
-        self.b_padrao_saida.setToolTip(tr("1) áudio PT-BR  2) áudio no idioma original  3) legenda PT-BR (externa ou "
-                                          "do filme). O resto do filme fica desmarcado."))
+        self.b_padrao_saida = QPushButton(tr("Padrão PT-BR"))
+        self.b_padrao_saida.setToolTip(ui_dica(tr("1) áudio PT-BR  2) áudio no idioma original  3) legenda PT-BR (externa ou "
+                                          "do filme). O resto do filme fica desmarcado.")))
         self.b_padrao_saida.clicked.connect(self.acao_padrao_saida)
         linha.addWidget(self.b_padrao_saida)
         linha.addStretch(1)
         g.addLayout(linha, 0, 1)
-        g.addWidget(QLabel(tr("Faixa de referência:")), 1, 0)
+        g.addWidget(ui_curto(QLabel(""), tr("Referência"), tr("Faixa de referência:")), 1, 0)
         self.cmb_ref = QComboBox()
         self.cmb_ref.setToolTip(tr("Faixa de referência (áudio ORIGINAL do filme, usada para comparar):"))
         self.cmb_ref.currentIndexChanged.connect(self._ao_mudar_ref)
         g.addWidget(self.cmb_ref, 1, 1)
-        g.addWidget(QLabel(tr("Proporção da imagem:")), 2, 0)
+        g.addWidget(ui_curto(QLabel(""), tr("Proporção"), tr("Proporção da imagem:")), 2, 0)
         self.cmb_proporcao = QComboBox()
         self.cmb_proporcao.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        self.cmb_proporcao.setToolTip(tr("A forma da tela em que o vídeo é mostrado. Para um clipe de TV ou VHS que "
+        self.cmb_proporcao.setToolTip(ui_dica(tr("A forma da tela em que o vídeo é mostrado. Para um clipe de TV ou VHS que "
                                          "aparece esticado (rostos largos), escolha 4:3. Só muda a marcação do "
                                          "arquivo: a imagem é copiada como está, sem recodificar e sem perder nada, "
-                                         "e nada é cortado."))
+                                         "e nada é cortado.")))
         self.cmb_proporcao.activated.connect(self._ao_escolher_proporcao)
         g.addWidget(self.cmb_proporcao, 2, 1)
         g.setColumnStretch(1, 1)
         lf.addLayout(g)
         self._preencher_proporcao()
-        self.chk_org_auto = QCheckBox(tr("Organizar sozinho no padrão BDRemux PT-BR"))
-        self.chk_org_auto.setToolTip(tr("Ao abrir o filme e ao adicionar dublagens ou legendas, o arquivo final é "
-                                        "organizado sozinho (até você mudar algo à mão)."))
+        self.chk_org_auto = QCheckBox(tr("Automático"))
+        self.chk_org_auto.setToolTip(ui_dica(tr("Ao abrir o filme e ao adicionar dublagens ou legendas, o arquivo final é "
+                                        "organizado sozinho (até você mudar algo à mão).")))
         # ligado por padrao na interface em portugues (o padrao e o de BDRemux PT-BR)
         padrao_auto = "true" if i18n.atual() == "pt" else "false"
         self.chk_org_auto.setChecked(str(self.cfg.value("organizar_auto", padrao_auto)).lower() != "false")
@@ -2782,8 +2957,9 @@ class Janela(QMainWindow):
         self.lbl_emendas.setWordWrap(True)
         lay.addWidget(self.lbl_emendas)
         self.tab_em = QTableWidget(0, 5)
-        self.tab_em.setHorizontalHeaderLabels(["#", tr("Tempo no filme"), tr("Quantia"), tr("Som na emenda"),
-                                               tr("O que acontece")])
+        self.tab_em.setHorizontalHeaderLabels(["#", tr("Tempo"), tr("Quantia"), tr("Som"),
+                                               tr("Efeito")])
+        ui_colunas(self.tab_em, {1: tr("Tempo no filme"), 3: tr("Som na emenda"), 4: tr("O que acontece")})
         self.tab_em.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.tab_em.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tab_em.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -2797,7 +2973,8 @@ class Janela(QMainWindow):
         self.tab_em.itemDoubleClicked.connect(lambda *_: self.acao_ir_para_emenda())
         lay.addWidget(self.tab_em, 1)
 
-        box = QGroupBox(tr("Emenda selecionada"))
+        box = QGroupBox(tr("Emenda"))
+        box.setAccessibleName(tr("Emenda selecionada"))
         g = QGridLayout(box)
         self.sp_em_tempo = QDoubleSpinBox()
         self.sp_em_tempo.setDecimals(3)
@@ -2811,8 +2988,8 @@ class Janela(QMainWindow):
         self.sp_em_quantia.setRange(-600000, 600000)
         self.sp_em_quantia.setSingleStep(10)
         self.sp_em_quantia.setSuffix(" ms")
-        self.sp_em_quantia.setToolTip(tr("Positivo: entra silêncio e o resto da dublagem fica mais tarde. "
-                                         "Negativo: sai um pedaço da dublagem e o resto fica mais cedo."))
+        self.sp_em_quantia.setToolTip(ui_dica(tr("Positivo: entra silêncio e o resto da dublagem fica mais tarde. "
+                                         "Negativo: sai um pedaço da dublagem e o resto fica mais cedo.")))
         self.sp_em_quantia.setKeyboardTracking(False)
         self.sp_em_quantia.valueChanged.connect(self._ed_emenda_quantia)
         g.addWidget(QLabel(tr("Tempo")), 0, 0)
@@ -2821,28 +2998,28 @@ class Janela(QMainWindow):
         for i, delta in enumerate((-100, -10, 10, 100)):
             b = QPushButton("%+d" % delta)
             b.setFixedWidth(52)
-            b.setToolTip(tr("Move a emenda %+d ms (Shift+setas na onda: 100 ms; setas: 10 ms; Ctrl+setas: 1 ms)") % delta)
+            b.setToolTip(ui_dica(tr("Move a emenda %+d ms (Shift+setas na onda: 100 ms; setas: 10 ms; Ctrl+setas: 1 ms)") % delta))
             b.clicked.connect(lambda *_, d=delta: self._empurrar_emenda_selecionada(d / 1000.0))
             g.addWidget(b, 0, 2 + i)
             self.botoes_emenda.append(b)
         g.addWidget(QLabel(tr("Quantia")), 1, 0)
         g.addWidget(self.sp_em_quantia, 1, 1)
-        self.chk_ima = QCheckBox(tr("Ao arrastar, encaixar numa pausa da dublagem"))
+        self.chk_ima = ui_curto(QCheckBox(""), tr("Encaixar em pausa"), tr("Ao arrastar, encaixar numa pausa da dublagem"))
         self.chk_ima.setChecked(str(self.cfg.value("ima_pausas", "true")).lower() != "false")
-        self.chk_ima.setToolTip(tr("Procura o ponto mais silencioso perto de onde você soltou, para não cortar "
-                                   "uma fala"))
+        self.chk_ima.setToolTip(ui_dica((tr("Ao arrastar, encaixar numa pausa da dublagem")) + "\n" + (tr("Procura o ponto mais silencioso perto de onde você soltou, para não cortar "
+                                   "uma fala"))))
         self.chk_ima.toggled.connect(lambda v: self.cfg.setValue("ima_pausas", "true" if v else "false"))
         g.addWidget(self.chk_ima, 2, 0, 1, 6)
         linha = QHBoxLayout()
-        self.b_em_add = QPushButton(tr("Adicionar na linha azul..."))
+        self.b_em_add = ui_curto(QPushButton(""), tr("+ Emenda"), tr("Adicionar na linha azul..."))
         self.b_em_add.clicked.connect(self.acao_add_emenda)
         self.b_em_rem = QPushButton(tr("Remover"))
         self.b_em_rem.clicked.connect(self.acao_remover_emenda)
-        self.b_em_pausa = QPushButton(tr("Achar pausa"))
+        self.b_em_pausa = ui_curto(QPushButton(""), tr("Pausa"), tr("Achar pausa"))
         self.b_em_pausa.clicked.connect(self.acao_pausa)
-        self.b_em_ouvir = QPushButton(tr("Ouvir (F9)"))
+        self.b_em_ouvir = ui_curto(QPushButton(""), tr("Ouvir"), tr("Ouvir (F9)"))
         self.b_em_ouvir.clicked.connect(self.acao_ouvir_emenda)
-        self.b_em_ir = QPushButton(tr("Ir até ela"))
+        self.b_em_ir = ui_curto(QPushButton(""), tr("Ir"), tr("Ir até ela"))
         self.b_em_ir.clicked.connect(self.acao_ir_para_emenda)
         for b in (self.b_em_add, self.b_em_rem, self.b_em_pausa, self.b_em_ouvir, self.b_em_ir):
             linha.addWidget(b)
@@ -2874,6 +3051,7 @@ class Janela(QMainWindow):
     def log(self, texto):
         self.txt_log.appendPlainText(time.strftime("[%H:%M:%S] ") + texto)
         self.lbl_status.setText(texto.splitlines()[0] if texto else "")
+        self.lbl_status.setToolTip(ui_dica(texto))
 
     def erro(self, titulo, detalhe, visivel=None, abrir=None):
         """
@@ -2888,7 +3066,8 @@ class Janela(QMainWindow):
         box.setText(titulo)
         box.setInformativeText(resumo)
         box.setDetailedText(detalhe)
-        b_abrir = box.addButton(tr("Abrir o arquivo no player"), QMessageBox.ButtonRole.ActionRole) if abrir else None
+        b_abrir = ui_botao(box.addButton(tr("Abrir"), QMessageBox.ButtonRole.ActionRole),
+                           tr("Abrir o arquivo no player")) if abrir else None
         box.addButton(QMessageBox.StandardButton.Ok)
         box.exec()
         if b_abrir is not None and box.clickedButton() is b_abrir:
@@ -2908,6 +3087,7 @@ class Janela(QMainWindow):
         ocupado = self._ocupado()
         self.a_add.setEnabled(tem_film and not ocupado)
         self.a_add_musica.setEnabled(tem_film and not ocupado)
+        self.a_add_album.setEnabled(tem_film and not ocupado)
         self.a_det.setEnabled(tem_film and tem_dub and not ocupado)
         self.a_det_arq.setEnabled(tem_film and tem_dub and not ocupado)
         self.a_det_vid.setEnabled(tem_film and tem_dub and not ocupado and not eh_musica)
@@ -2928,9 +3108,11 @@ class Janela(QMainWindow):
             w.setEnabled(tem_film and not ocupado and d_atual is not None and (not eh_musica or show))
         self.b_leg_trechos.setVisible(not eh_musica)
         self.lbl_preservar_tit.setText(tr("Vídeo") if show else tr("Original"))
-        self.chk_preservar.setText(tr("Onde o áudio do show não tem o trecho do vídeo, usar o som do próprio vídeo")
-                                   if show else tr("Onde a dublagem não tem o trecho, usar o áudio original"))
-        self.chk_preservar.setToolTip(
+        self.chk_preservar.setText(tr("Usar vídeo") if show else tr("Usar original"))
+        nome_longo = (tr("Onde o áudio do show não tem o trecho do vídeo, usar o som do próprio vídeo")
+                      if show else tr("Onde a dublagem não tem o trecho, usar o áudio original"))
+        self.chk_preservar.setAccessibleName(nome_longo)
+        self.chk_preservar.setToolTip(ui_dica(nome_longo + ".\n" + (
             tr("Abertura da TV, entrevistas, intervalos, músicas que o áudio do show não tem: em vez de silêncio, entra o "
                "som do próprio vídeo, no lugar exato, com cruzamentos curtos nas passagens. O resto é o áudio do show, "
                "amostra por amostra.") if show else
@@ -2938,15 +3120,16 @@ class Janela(QMainWindow):
                "silêncio, entra o áudio do filme no idioma original, no lugar exato (a mesma "
                "linha do tempo do filme). Vale para a dublagem montada (velocidade corrigida "
                "ou sincronia por trechos); o resto da dublagem fica amostra por amostra como "
-               "antes."))
-        self.chk_igualar.setText(tr("Igualar o volume ao do show") if show else tr("Igualar o volume ao da dublagem"))
-        self.chk_igualar.setToolTip(
+               "antes."))))
+        nome_longo = tr("Igualar o volume ao do show") if show else tr("Igualar o volume ao da dublagem")
+        self.chk_igualar.setAccessibleName(nome_longo)
+        self.chk_igualar.setToolTip(ui_dica(nome_longo + ".\n" + (
             tr("Mede a diferença de volume entre o áudio do show e o som do vídeo onde os dois tocam juntos e leva o som "
                "do vídeo ao volume do show (sem distorcer). Desligado: as amostras do vídeo, sem mudança nenhuma.")
             if show else
             tr("Mede a diferença de volume entre a dublagem e o original onde os dois tocam "
                "juntos e leva o original ao volume dela (sem distorcer). Desligado: as "
-               "amostras do original, sem mudança nenhuma."))
+               "amostras do original, sem mudança nenhuma."))))
         self.cmb_faixa_original.setEnabled(self.chk_preservar.isEnabled() and self.chk_preservar.isChecked())
         self.chk_igualar.setEnabled(self.chk_preservar.isEnabled() and self.chk_preservar.isChecked())
         pode_leg = tem_film and not ocupado and d_atual is not None and not eh_musica      # 1.6.9
@@ -2954,12 +3137,14 @@ class Janela(QMainWindow):
         self.a_leg_trechos.setEnabled(pode_leg)
         self.b_camadas.setEnabled(tem_film and eh_musica and not ocupado)
         self.a_camadas.setEnabled(tem_film and eh_musica and not ocupado)
-        self.editor.setTitle(tr("Música selecionada") if eh_musica else tr("Dublagem selecionada"))
+        self.editor.setTitle(tr("Show") if show else tr("Música") if eh_musica else tr("Dublagem"))
+        self.editor.setAccessibleName(tr("Música selecionada") if eh_musica else tr("Dublagem selecionada"))
         tem_musica = any(x.eh_musica() for x in self.dubs)
-        self.b_padrao_saida.setText(tr("Aplicar o padrão de videoclipe") if tem_musica else
-                                    tr("Aplicar o padrão BDRemux PT-BR"))
-        self.chk_org_auto.setText(tr("Organizar sozinho no padrão de videoclipe") if tem_musica else
-                                  tr("Organizar sozinho no padrão BDRemux PT-BR"))
+        self.b_padrao_saida.setText(tr("Padrão clipe") if tem_musica else tr("Padrão PT-BR"))
+        self.b_padrao_saida.setAccessibleName(tr("Aplicar o padrão de videoclipe") if tem_musica else
+                                              tr("Aplicar o padrão BDRemux PT-BR"))
+        self.chk_org_auto.setAccessibleName(tr("Organizar sozinho no padrão de videoclipe") if tem_musica else
+                                            tr("Organizar sozinho no padrão BDRemux PT-BR"))
         # 1.6: cada fluxo so mostra ligadas as operacoes dele (EternalDub_fluxo.OPERACOES)
         self.a_det_arq.setEnabled(tem_film and tem_dub and not ocupado and not eh_musica)
         self.a_det_completo.setEnabled(tem_film and tem_dub and not ocupado and not eh_musica)
@@ -2967,12 +3152,13 @@ class Janela(QMainWindow):
         self.b_det.setEnabled(tem_film and tem_dub and not ocupado)
         self.b_det2.setEnabled(tem_film and tem_dub and not ocupado and not eh_musica)
         self.b_mapa.setEnabled(tem_film and tem_dub and not ocupado)
-        self.b_mapa.setText(tr("Procurar cortes de edição do clipe...") if eh_musica else
-                            tr("Sincronizar trecho por trecho..."))
-        self.b_mapa.setToolTip(tr("Compara o clipe com a master e corta a master só onde o clipe foi editado de "
+        self.b_mapa.setText(tr("Cortes…") if eh_musica else tr("Por trechos…"))
+        nome_longo = tr("Procurar cortes de edição do clipe...") if eh_musica else tr("Sincronizar trecho por trecho...")
+        self.b_mapa.setAccessibleName(nome_longo)
+        self.b_mapa.setToolTip(ui_dica(nome_longo.rstrip(".") + "\n" + (tr("Compara o clipe com a master e corta a master só onde o clipe foi editado de "
                                   "verdade (prova dos dois lados); defeitos da fita não cortam nada") if eh_musica else
                                tr("Para versões com cortes diferentes: mede o atraso a cada segundo e monta a "
-                                  "dublagem pedaço por pedaço"))
+                                  "dublagem pedaço por pedaço"))))
         self.a_rem.setEnabled(tem_dub and not ocupado)
         # sem dublagem tambem da para gerar: so reorganiza o filme (ex.: deixar so o audio PT-BR que ele ja tem)
         self.a_teste.setEnabled(tem_film and not ocupado)
@@ -3038,7 +3224,7 @@ class Janela(QMainWindow):
         self._t_inicio = time.monotonic()
         if self.carregador.ocupado():
             self.carregador.pausar()            # a tarefa usa o disco sozinha (muito mais rapido num HD)
-            self.lbl_onda.setText(tr("Onda: pausada enquanto a tarefa roda (continua depois)"))
+            ui_curto(self.lbl_onda, tr("Onda ⏸"), tr("Onda: pausada enquanto a tarefa roda (continua depois)"))
         self.log(titulo + "...")
         self.barra.setRange(0, 0)
         self._atualizar_estado()
@@ -3156,7 +3342,8 @@ class Janela(QMainWindow):
             except OSError:
                 pass
             extra += " - " + tr("faltam ~%s") % fmt_falta(seg)
-        self.lbl_onda.setText(tr("Onda (%s): %d%%%s") % (self._nome_curto(caminho), int(fracao * 100), extra))
+        ui_curto(self.lbl_onda, tr("Onda %d%%") % int(fracao * 100),
+                 tr("Onda (%s): %d%%%s") % (self._nome_curto(caminho), int(fracao * 100), extra))
         self.barra_onda.setVisible(True)
         self.barra_onda.setValue(int(fracao * 100))
 
@@ -3330,7 +3517,8 @@ class Janela(QMainWindow):
         self._ref_mostrada = False
         self.onda.set_ref(None)
         self.cfg.setValue("pasta", os.path.dirname(caminho))
-        self.lbl_filme.setText(caminho)
+        ui_curto(self.lbl_filme, os.path.basename(caminho), caminho)
+        self._pedir_miniatura(arq)
         self._novo_filme_na_saida()
         self.cmb_ref.blockSignals(True)
         self.cmb_ref.clear()
@@ -3343,6 +3531,22 @@ class Janela(QMainWindow):
                                                                                  len(arq.audios)))
         self._carregar_onda_ref()
         self._atualizar_estado()
+
+    def _pedir_miniatura(self, arq):
+        """Um quadro do filme ao lado do nome (so visual: se o FFmpeg nao entregar, fica so o nome)."""
+        self.lbl_mini.setVisible(False)
+        if self._leitor_mini is not None:
+            self._leitor_mini.chegou.disconnect(self._mini_chegou)
+            self._leitor_mini.parar()
+        self._leitor_mini = LeitorMiniatura(self.ferr, arq.caminho, arq.duracao, self)
+        self._leitor_mini.chegou.connect(self._mini_chegou)
+        self._leitor_mini.start()
+
+    def _mini_chegou(self, caminho, img):
+        if self.film is not None and self.film.caminho == caminho and not img.isNull():
+            self.lbl_mini.setPixmap(QPixmap.fromImage(img))
+            self.lbl_mini.setToolTip(ui_dica(caminho))
+            self.lbl_mini.setVisible(True)
 
     # ------------------------------------------------ arquivo final (ordem, o que entra, faixa padrao)
     def _novo_filme_na_saida(self):
@@ -3376,9 +3580,10 @@ class Janela(QMainWindow):
         v = core.video_principal(self.film) if self.film else None
         atual = v.proporcao if v is not None else ""
         if atual and v.largura and v.altura:
-            c.addItem(tr("Como no arquivo (%s, imagem de %dx%d)") % (atual, v.largura, v.altura), "")
+            ui_opcao(c, tr("Arquivo · %s") % atual, "",
+                     tr("Como no arquivo (%s, imagem de %dx%d)") % (atual, v.largura, v.altura))
         else:
-            c.addItem(tr("Como no arquivo"), "")
+            ui_opcao(c, tr("Arquivo"), "", tr("Como no arquivo"))
         for p, rotulo in core.PROPORCOES:
             c.addItem(tr(rotulo), p)
         if self.proporcao and c.findData(self.proporcao) < 0:
@@ -3544,13 +3749,15 @@ class Janela(QMainWindow):
                            self.COL_CODEC: codec, self.COL_ORIGEM: origem}
                 for c, v in valores.items():
                     it = QTableWidgetItem(v)
+                    if c in (self.COL_TITULO, self.COL_CODEC, self.COL_ORIGEM, self.COL_MARCAS):
+                        it.setToolTip(v)
                     if not entra:
                         it.setForeground(cinza)
                     elif c == self.COL_IDIOMA and tipo in ("audio", "subtitle") and not core.idioma_definido(v):
                         it.setText("und")                    # 1.6: sem idioma: em destaque, para a pessoa definir
                         it.setForeground(QColor(255, 150, 60))
-                        it.setToolTip(tr("Sem idioma: o player não vai saber dizer qual é. Use o botão \"Idioma...\" "
-                                         "(faixas do filme) ou o campo Idioma (faixas adicionadas)."))
+                        it.setToolTip(ui_dica(tr("Sem idioma: o player não vai saber dizer qual é. Use o botão \"Idioma...\" "
+                                         "(faixas do filme) ou o campo Idioma (faixas adicionadas).")))
                     elif c == self.COL_IDIOMA and k[0] == "filme" and k[1] in self.idiomas_filme:
                         it.setToolTip(tr("Idioma corrigido (no arquivo original: %s)") % (fx[k[1]].idioma or "und"))
                     self.tab_filme.setItem(r, c, it)
@@ -3570,8 +3777,9 @@ class Janela(QMainWindow):
             self.tab_filme.resizeColumnsToContents()
             if selecionar is not None and selecionar in self._linhas_saida:
                 self.tab_filme.selectRow(self._linhas_saida.index(selecionar))
-            self.lbl_manter.setText(tr("Arquivo final: %d vídeo, %d áudio(s), %d legenda(s), nesta ordem.")
-                                    % (len(itens["video"]), len(itens["audio"]), len(itens["subtitle"])))
+            conta = (len(itens["video"]), len(itens["audio"]), len(itens["subtitle"]))
+            ui_curto(self.lbl_manter, tr("%d vídeo · %d áudio · %d legenda") % conta,
+                     tr("Arquivo final: %d vídeo, %d áudio(s), %d legenda(s), nesta ordem.") % conta)
         finally:
             self._preenchendo_filme = False
         self._atualizar_estado()
@@ -3850,7 +4058,7 @@ class Janela(QMainWindow):
         pausou = self.carregador.ocupado()
         if pausou:                                      # 1.6.10: um disco so: a legenda e as previas na frente
             self.carregador.pausar()
-            self.lbl_onda.setText(tr("Onda: pausada enquanto o editor da legenda está aberto (continua depois)"))
+            ui_curto(self.lbl_onda, tr("Onda ⏸"), tr("Onda: pausada enquanto o editor da legenda está aberto (continua depois)"))
         dlg = LegendaDosTrechos(self.film, d, fontes, self.ferr, self._previa_trechos(d), self)
         try:
             aceito = dlg.exec()
@@ -3919,7 +4127,7 @@ class Janela(QMainWindow):
 
     def _preencher_original_texto(self, d):
         if d is self._dub_atual():
-            self.lbl_preservar.setText(self._texto_original(d))
+            ui_curto(self.lbl_preservar, self._curto_original(d), self._texto_original(d))
 
     def _ref_pos(self):
         d = self.cmb_ref.currentData()
@@ -3963,6 +4171,57 @@ class Janela(QMainWindow):
                ";;Todos os arquivos (*)"))
         if caminhos:
             self._adicionar_arquivos([os.path.normpath(c) for c in caminhos], como_musica=True)
+
+    def acao_adicionar_album(self, *_):
+        """1.8: um album inteiro (uma pasta: as faixas, ou um disco por subpasta)."""
+        if not self.film or self._ocupado():
+            return
+        pasta = QFileDialog.getExistingDirectory(self, tr("Adicionar álbum (a pasta com as faixas)"),
+                                                 self.cfg.value("pasta", ""))
+        if pasta:
+            self._adicionar_album(os.path.normpath(pasta))
+
+    def _adicionar_album(self, pasta, escolha=None, confirmar=True):
+        """
+        Le a ordem das faixas da pasta (EternalDub_album.ler_album), mostra para a pessoa conferir e junta as faixas num
+        FLAC (sem perdas, numa tarefa); depois o album entra como uma musica, pelo assistente de entrada (que pergunta
+        se e ao vivo). escolha/confirmar: para os testes.
+        """
+        try:
+            alb = album_mod.ler_album(pasta, self.ferr)
+        except album_mod.AlbumInvalido as e:
+            self.aviso(str(e))
+            return
+        if confirmar:
+            linhas = []
+            for f in alb.faixas:
+                linhas.append("%s%02d. %s" % ((tr("Disco %d, ") % f.disco) if len({x.disco for x in alb.faixas}) > 1
+                                               else "", f.numero, f.titulo))
+            texto = tr("Álbum: %s\n%d faixas, nesta ordem:\n\n%s\n\nAs faixas vão ser juntadas sem perdas num arquivo "
+                       "só (FLAC, guardado em %s) e cada uma vai ser achada no vídeo, em qualquer ordem. Continuar?") % (
+                alb.nome, len(alb.faixas), "\n".join(linhas[:40]) + ("\n..." if len(linhas) > 40 else ""),
+                album_mod.pasta_dos_albuns())
+            if not self._confirmar(texto):
+                return
+        self.cfg.setValue("pasta", pasta)
+
+        def job(msg, prog, cancelar):
+            return album_mod.montar_album(alb, self.ferr, msg, prog, cancelar)
+
+        def pronto(a):
+            self.log(tr("Álbum montado: %s (%d faixas, %s, %d Hz, %d bits), conferido (MD5).")
+                     % (a.arquivo, len(a.faixas), fmt_tempo(a.duracao()), a.sr, a.bits))
+            antes = {id(x) for x in self.dubs}
+            self._adicionar_arquivos([a.arquivo], como_musica=True, escolha=escolha)
+            for d in self.dubs:
+                if id(d) not in antes and os.path.abspath(d.arquivo) == os.path.abspath(a.arquivo):
+                    d.album = a.para_dict()
+                    d.nome = a.nome
+                    d.seguir_fita = False             # (cada faixa ja vem alinhada com a velocidade dela)
+                    d.seguir_pontas = False           # (um show inteiro: nada de fade das pontas do video)
+            self._refresh_tabela()
+            self._ao_selecionar()
+        self._submeter(tr("Juntando as faixas do álbum (sem perdas, conferido)"), job, pronto)
 
     def _ref_sem_idioma(self):
         """A faixa de referencia (o som original do clipe) esta sem idioma, e ninguem o corrigiu ainda?"""
@@ -4088,7 +4347,9 @@ class Janela(QMainWindow):
             vals = [str(i + 1), d.nome, tr("%s : faixa %d") % (os.path.basename(d.arquivo), d.faixa),
                     self._texto_atraso(d), tr("Sim") if self._eh_padrao(d) else "", d.status]
             for c, v in enumerate(vals):
-                self.tab.setItem(i, c, QTableWidgetItem(v))
+                it = QTableWidgetItem(estado_curto(v) if c == 5 else v)
+                it.setToolTip(d.arquivo if c == 2 else v)
+                self.tab.setItem(i, c, it)
         self.tab.blockSignals(False)
         if self.dubs:
             self.tab.selectRow(max(0, min(selecionar, len(self.dubs) - 1)))
@@ -4115,11 +4376,12 @@ class Janela(QMainWindow):
             self.cmb_pontas.setCurrentIndex(max(0, self.cmb_pontas.findData(
                 d.pontas_modo if d.seguir_pontas else "nunca")))
             self.chk_fita.setChecked(bool(d.seguir_fita))
-            self.lbl_fita.setText(self._texto_fita(d))
-            self.lbl_origem.setText(tr("%s  -  faixa %d  (%s)") % (d.arquivo, d.faixa, d.detalhe))
-            self.lbl_vel.setText(self._texto_velocidade(d))
-            self.lbl_pontas.setText(self._texto_pontas(d))
-            self.lbl_camadas.setText(self._texto_camadas(d))
+            ui_curto(self.lbl_fita, self._curto_fita(d), self._texto_fita(d))
+            ui_curto(self.lbl_origem, "%s · #%d" % (os.path.basename(d.arquivo), d.faixa),
+                     tr("%s  -  faixa %d  (%s)") % (d.arquivo, d.faixa, d.detalhe))
+            ui_curto(self.lbl_vel, self._curto_velocidade(d), self._texto_velocidade(d))
+            ui_curto(self.lbl_pontas, self._curto_pontas(d), self._texto_pontas(d))
+            ui_curto(self.lbl_camadas, self._curto_camadas(d), self._texto_camadas(d))
             self._preencher_original(d)
         else:
             self.ed_nome.clear()
@@ -4178,7 +4440,70 @@ class Janela(QMainWindow):
         i = self.cmb_faixa_original.findData(d.original_faixa if d.original_faixa is not None else -1)
         self.cmb_faixa_original.setCurrentIndex(max(0, i))
         self.cmb_faixa_original.blockSignals(False)
-        self.lbl_preservar.setText(self._texto_original(d))
+        ui_curto(self.lbl_preservar, self._curto_original(d), self._texto_original(d))
+
+    # as linhas do editor em 1 olhada; o texto inteiro (as funcoes _texto_*) fica no hover
+    def _curto_original(self, d):
+        if d is None or (d.eh_musica() and not core.eh_show(d)):
+            return "-"
+        if not d.preservar_original:
+            txt = tr("silêncio")
+        elif not self.film:
+            txt = "-"
+        elif core.eh_show(d) and fluxo.estado(d) == fluxo.IMPORTADA:
+            txt = tr("a medir")
+        elif not core.eh_show(d) and not core.vai_virar_flac(d, self.film):
+            txt = tr("✓ cópia exata")
+        else:
+            b = self._buracos_original(d)
+            txt = "%d× · %.1f s" % (len(b), sum(t1 - t0 for t0, t1 in b)) if b else "✓"
+            if b and d.original_igualar and d.original_ganho_db is not None and \
+                    d.original_sinc == core.assinatura_original(d, self._pos_original(d)):
+                txt += " · %+.1f dB" % d.original_ganho_db
+        e = d.legenda_trechos if not d.eh_musica() else None
+        if e and self._legendas_trechos_de(d):
+            txt += " · 💬 %d" % sum(1 for v in (e.get("itens") or {}).values() if (v.get("traducao") or "").strip())
+        return txt
+
+    def _curto_velocidade(self, d):
+        if abs(d.atempo - 1.0) < 1e-9:
+            txt = tr("normal")
+        else:
+            txt = "x%.5f · %s" % (1.0 / d.atempo, tr("Fita") if d.modo_velocidade == "fita" else tr("Tom mantido"))
+        return txt + (" · " + tr("%d trechos") % len(d.trechos) if d.trechos else "")
+
+    def _curto_pontas(self, d):
+        if not d.eh_musica():
+            return "-"
+        if not d.seguir_pontas:
+            return "–"
+        if not d.pontas_sinc:
+            return tr("a medir")
+        partes = ["%s %s–%s" % (s, fmt_tempo(f[0]), fmt_tempo(f[1]))
+                  for s, f in (("◢", d.fade_entrada), ("◣", d.fade_saida)) if f]
+        info = d.pontas_info or {}
+        txt = " · ".join(partes) or ("⚠" if info and not info.get("ok") else tr("✓ inteira"))
+        return txt + ("  ⟳" if core.pontas_desatualizadas(d) else "")
+
+    def _curto_fita(self, d):
+        if not d.eh_musica():
+            return "-"
+        if not d.seguir_fita:
+            return "–"
+        if core.fita_desatualizada(d):
+            return tr("a medir")
+        if not d.deriva:
+            return tr("✓ estável")
+        lo, hi = musica.CurvaFita(d.deriva).faixa()
+        return "✓ %+.0f … %+.0f ms" % (1000.0 * lo, 1000.0 * hi)
+
+    def _curto_camadas(self, d):
+        if not d.eh_musica():
+            return "-"
+        if not d.camadas:
+            return tr("a medir")
+        n, m = len(core.camadas_mantidas(d)), len(d.camadas.get("trechos") or [])
+        return ("%d/%d" % (n, m) if m else tr("Só master")) + ("" if core.camadas_valem(d, self._ref_pos()) else "  ⟳")
 
     def _texto_original(self, d):
         txt = self._texto_original_audio(d)
@@ -4269,7 +4594,7 @@ class Janela(QMainWindow):
         self._depois_de_mudar_original(d)
 
     def _depois_de_mudar_original(self, d):
-        self.lbl_preservar.setText(self._texto_original(d))
+        ui_curto(self.lbl_preservar, self._curto_original(d), self._texto_original(d))
         self._mostrar_original_na_onda(d)
         self._atualizar_estado()
         self._reiniciar_audio()
@@ -4648,7 +4973,7 @@ class Janela(QMainWindow):
                     raise
                 except Exception as e:
                     msg(tr("%s: não consegui comparar o som do clipe com a música (%s); ela fica sem camadas.")
-                        % (c.nome, str(e).strip().splitlines()[-1][:160] if str(e).strip() else type(e).__name__))
+                        % (c.nome, core.resumo_erro(e, 160)))
                     achados.append((d, None))
             return achados
 
@@ -4779,9 +5104,11 @@ class Janela(QMainWindow):
             return
         caminho, ref, tipo, vivo = self.film.caminho, self._ref_pos(), d.tipo, core.eh_show(d)
 
+        album = d.album if d.eh_musica() else None
+
         def job(msg, prog, cancelar):
             return core.detectar(caminho, ref, d.arquivo, d.faixa, cancelar, msg, prog, fluxo_da_faixa=tipo,
-                                 ao_vivo=vivo)
+                                 ao_vivo=vivo, album=album)
         self._submeter(tr("Alinhando a música pelo som do clipe (lê o clipe e a música inteiros)") if d.eh_musica() else
                        tr("Detectando o atraso (análise rápida: lê só trechos do filme)"), job,
                        lambda r: self._aplicar_resultado([d], r, (d.arquivo, d.faixa)))
@@ -4927,6 +5254,8 @@ class Janela(QMainWindow):
                 a.relatorio = copy.deepcopy(rel)
                 a.status = tr("detectado: %s, confiança %s") % (rot_metodo(r["metodo"]), rot_conf(conf))
         elif st in ("VELOCIDADE", "DERIVA"):
+            if not mus:
+                self._registrar_tom(r)
             modo = self._perguntar_velocidade(r, mus)
             for a in alvos:
                 self._guardar_historico(a, "deteccao", forcar=True)
@@ -4948,28 +5277,43 @@ class Janela(QMainWindow):
                    if r.get("tempo_grupos") == "filme" else
                    tr("As versões têm CORTES diferentes: o atraso muda ao longo do filme."))
             self.log(tr("Trechos com atrasos diferentes: %s") % "; ".join(linhas))
+            # 1.7.1: com velocidade diferente, a correcao e escolhida pelo tom medido, igual ao caminho de velocidade
+            veloc = abs(musica.cents(r.get("atempo") or 1.0)) >= 0.05
+            modo_vel = None
+            if veloc:
+                self._registrar_tom(r)
+                modo_vel = (r.get("tom") or {}).get("decisao")
             box = QMessageBox(self)
             box.setIcon(QMessageBox.Icon.Question)
             box.setWindowTitle(NOME_APP)
-            box.setText(cab + "\n\n" + "\n".join(linhas[:12]))
-            box.setInformativeText(
+            box.setText(cab + "\n\n" + "\n".join(linhas[:12]) +
+                        ("\n\n" + self._linha_da_velocidade(r, modo_vel) if veloc else ""))
+            box.setDetailedText(
                 tr("Um único atraso deixa parte das falas fora do lugar.\n\n"
                    "Sincronizar trecho por trecho (recomendado): o EternalDub mede o atraso a cada segundo e monta a "
                    "dublagem pedaço por pedaço. Onde a dublagem não tem um pedaço do filme (censura, corte "
                    "diferente) entra o áudio original do filme, no lugar exato; onde ela tem algo que não existe no "
                    "filme, esse pedaço sai. Com vídeo nos dois arquivos, cada corte grande é conferido pela imagem. "
                    "Só a dublagem vira FLAC (sem perdas); o filme não é tocado."))
-            b_mapa = box.addButton(tr("Sincronizar trecho por trecho"), QMessageBox.ButtonRole.AcceptRole)
-            b_um = box.addButton(tr("Usar um atraso só (%+d ms)") % r["atraso_ms"], QMessageBox.ButtonRole.ActionRole)
+            b_mapa = ui_botao(box.addButton(tr("Por trechos ★"), QMessageBox.ButtonRole.AcceptRole),
+                              tr("Sincronizar trecho por trecho"))
+            b_um = ui_botao(box.addButton(tr("Um atraso (%+d ms)") % r["atraso_ms"], QMessageBox.ButtonRole.ActionRole),
+                            tr("Usar um atraso só (%+d ms)") % r["atraso_ms"])
             box.addButton(tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
             box.setDefaultButton(b_mapa)
             box.exec()
             for a in alvos:
                 a.status = tr("CORTES diferentes - ver registro")
+            if veloc and box.clickedButton() in (b_um, b_mapa) and modo_vel is None:
+                modo_vel = self._perguntar_velocidade(r, False, com_nao_corrigir=False) or "tempo"
+            if veloc and box.clickedButton() in (b_um, b_mapa):
+                for a in alvos:
+                    a.modo_velocidade = modo_vel
             if box.clickedButton() is b_um:
                 for a in alvos:
                     self._guardar_historico(a, "deteccao", forcar=True)
-                    a.atraso_ms, a.atempo, a.trechos = r["atraso_ms"], 1.0, None
+                    # (1.7.1: a velocidade continua corrigida; antes um atraso so voltava a velocidade ao normal)
+                    a.atraso_ms, a.atempo, a.trechos = r["atraso_ms"], (r.get("atempo") or 1.0) if veloc else 1.0, None
                     a.deriva, a.fita_sinc = None, ""
             elif box.clickedButton() is b_mapa:
                 arq, faixa = medida or (alvos[0].arquivo, alvos[0].faixa)
@@ -5009,16 +5353,18 @@ class Janela(QMainWindow):
             a.status = tr("show: %d trecho(s) com o áudio do show") % len(m["pedacos"])
         for c in rel.get("cortes", []):
             self.log("   " + self._descrever_corte(c))
-        if abs(m["atempo"] - 1.0) > 1e-9:
+        if abs(m["atempo"] - 1.0) > 1e-9 and not r.get("velocidades_por_faixa"):
             self.log(tr("Velocidade corrigida como fita: x%.5f (o tom muda %+.1f cents).")
                      % (1.0 / m["atempo"], musica.cents(m["atempo"])))
         self._refresh_tabela()
         d = alvos[0]
+        musicas = self._registrar_album(d, r) if d.album else None
         lim = core.limite_da_faixa(d, self.film)
         itens = []
         coberto = 0.0
-        for fi, ff, di in core.pedacos_efetivos(d):
-            fim = min(ff, lim, fi + (core.duracao_da_faixa(d) - di) / float(d.atempo or 1.0))
+        for p in core.pedacos_efetivos(d):
+            fi, ff, di, at_p = musica.vel_do_pedaco(p, d.atempo)
+            fim = min(ff, lim, fi + (core.duracao_da_faixa(d) - di) / at_p)
             if fim > fi:
                 coberto += fim - fi
                 itens.append((fi, tr("de %s a %s: áudio do show (desde %s dele)") % (fmt_tempo(fi), fmt_tempo(fim),
@@ -5031,15 +5377,56 @@ class Janela(QMainWindow):
         self.log(cobre)
         for linha in linhas:
             self.log("   " + linha)
+        if musicas:                                 # 1.8: num album, o resumo fala das musicas
+            linhas = musicas
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Information)
         box.setWindowTitle(NOME_APP)
-        box.setText(cobre + "\n\n" + "\n".join(linhas[:14]) + ("\n..." if len(linhas) > 14 else ""))
-        box.setInformativeText(tr("Cada trecho com o áudio do show foi provado pela forma de onda (o mesmo som, amostra a "
+        box.setText(cobre + "\n\n" + "\n".join(linhas[:24]) + ("\n..." if len(linhas) > 24 else ""))
+        box.setDetailedText(tr("Cada trecho com o áudio do show foi provado pela forma de onda (o mesmo som, amostra a "
                                   "amostra). Onde o vídeo tem outra coisa, fica %s, com cruzamentos curtos nas "
                                   "passagens. Confira as passagens ouvindo (F8) antes de gerar.") % so_video)
         box.exec()
         self._medir_sincronia_das(alvos)            # a fita e as pontas, agora com a sincronia do show
+
+    def _registrar_album(self, d, r):
+        """
+        1.8: o resumo de um album: onde cada musica esta no video (ou que ela nao esta), na ordem do video, e as
+        faixas que vieram em outra velocidade. Devolve as linhas (tambem vao para o Registro).
+        """
+        alb = core.album_da_faixa(d)
+        if alb is None:
+            return []
+        por_faixa = {x["faixa"]: x for x in (r.get("album") or [])}
+        dentro, fora = [], []
+        for k, x in enumerate(core.musicas_no_video(d)):
+            f = x["faixa"]
+            nome = "%02d. %s" % (f.numero, f.titulo) if len({y.disco for y in alb.faixas}) == 1 else \
+                "%d-%02d. %s" % (f.disco, f.numero, f.titulo)
+            if x["inicio_video"] is None or x["coberto_s"] < 1.0:
+                fora.append(tr("%s: não está no vídeo") % nome)
+                continue
+            parte = x["coberto_s"] / max(1e-9, x["duracao_s"])
+            info = por_faixa.get(k) or {}
+            vel = ""
+            if abs(float(info.get("atempo") or 1.0) - 1.0) * x["duracao_s"] > 0.003:
+                vel = tr(" (em outra velocidade: x%.5f, corrigida como fita)") % (1.0 / float(info["atempo"]))
+            if parte >= 0.98:
+                txt = tr("%s: em %s, inteira") % (nome, fmt_tempo(x["inicio_video"]))
+            else:
+                txt = tr("%s: em %s, %.0f%% dela") % (nome, fmt_tempo(x["inicio_video"]), 100.0 * parte)
+            dentro.append((x["inicio_video"], txt + vel))
+        linhas = [t for _x, t in sorted(dentro, key=lambda v: v[0])] + fora
+        self.log(tr("Álbum %s: %d de %d músicas estão no vídeo (na ordem do vídeo):")
+                 % (alb.nome, len(dentro), len(alb.faixas)))
+        for linha in linhas:
+            self.log("   " + linha)
+        caps, _ = core.capitulos_para_o_arquivo(self.film, [d], self.ferr)
+        if caps:
+            self.log(tr("O arquivo final vai ter %d capítulos com os nomes das músicas.") % len(caps))
+        elif core.tem_capitulos(self.film.caminho, self.ferr):
+            self.log(tr("O vídeo já tem capítulos: eles ficam (os nomes das músicas não viram capítulos)."))
+        return linhas
 
     # ------------------------------------------------ musica: o que o alinhamento guiado por referencia provou (1.6)
     _TIPOS_DE_DEFEITO = {"mudez": N_("mudez"), "ruido": N_("ruído ou estática"), "outro_som": N_("outro som por cima")}
@@ -5092,15 +5479,17 @@ class Janela(QMainWindow):
         else:
             topo = tr("O clipe é uma EDIÇÃO diferente da música: %d corte(s) provado(s) pelo som do clipe.") % len(linhas)
         box.setText(topo + "\n\n" + "\n".join(linhas[:12]))
-        box.setInformativeText(
+        box.setDetailedText(
             tr("Cada corte foi provado dos dois lados: antes dele o clipe bate com a master num ponto; depois, em "
                "outro, e não mais no primeiro. A master é cortada exatamente nesses pontos, para espelhar o clipe; "
                "todo o resto dela entra sem alteração. Defeitos do clipe (mudez, estática, falas por cima) não "
                "cortam nada: estão listados no Registro.\n\nDepois, cada corte pode ser conferido e ajustado na aba "
                "Emendas (F9 ouve 3 s antes e depois).\n\nSem aplicar os cortes, a música fica fora de sincronia do "
                "primeiro corte em diante (a conferência do arquivo gerado vai acusar)."))
-        b_ok = box.addButton(tr("Aplicar os cortes do clipe"), QMessageBox.ButtonRole.AcceptRole)
-        b_um = box.addButton(tr("Não cortar (um atraso só: %+d ms)") % r["atraso_ms"], QMessageBox.ButtonRole.ActionRole)
+        b_ok = ui_botao(box.addButton(tr("Aplicar cortes ★"), QMessageBox.ButtonRole.AcceptRole),
+                        tr("Aplicar os cortes do clipe"))
+        b_um = ui_botao(box.addButton(tr("Não cortar (%+d ms)") % r["atraso_ms"], QMessageBox.ButtonRole.ActionRole),
+                        tr("Não cortar (um atraso só: %+d ms)") % r["atraso_ms"] + "\n" + tr("Fica fora de sincronia depois do primeiro corte."))
         box.addButton(tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(b_ok)
         box.exec()
@@ -5137,10 +5526,52 @@ class Janela(QMainWindow):
             if a.eh_musica() and a.seguir_pontas:
                 self._medir_pontas(a)
 
-    def _perguntar_velocidade(self, r, mus):
+    def _texto_do_tom(self, r):
+        """1.7.1: o que a medida do tom (core.medir_tom) diz, em texto, ou "" sem medida."""
+        t = r.get("tom") or {}
+        cv = float(t.get("cents_velocidade") or -musica.cents(r.get("atempo") or 1.0))
+        lado = lambda c: tr("acima") if c > 0 else tr("abaixo")
+        if t.get("motivo") == "inaudivel":
+            return tr("A diferença de tom é de só %.1f cents (inaudível): corrigir como fita, que não cria nenhum "
+                      "artefato.") % abs(cv)
+        if t.get("decisao") == "fita":
+            return tr("Tom medido: a trilha da dublagem (música e efeitos, que ela tem em comum com o filme) está %.0f "
+                      "cents %s da do filme em %d de %d trechos, o mesmo tanto que a velocidade mudou: a cópia foi "
+                      "acelerada (ou desacelerada) e o tom mudou junto, como numa fita. Recomendado: corrigir como fita, que "
+                      "devolve as vozes ao tom em que foram gravadas (mantendo o tom, elas continuariam %.0f cents %s "
+                      "do certo).") % (abs(cv), lado(cv), t.get("a_favor", 0), t.get("janelas", 0), abs(cv), lado(cv))
+        if t.get("decisao") == "tempo":
+            return tr("Tom medido: a trilha da dublagem está no MESMO tom da do filme em %d de %d trechos, apesar da "
+                      "velocidade diferente: quem fez a cópia já corrigiu o tom. Recomendado: corrigir mantendo o tom "
+                      "(como fita, as vozes ficariam %.0f cents %s do certo).") % \
+                (t.get("a_favor", 0), t.get("janelas", 0), abs(cv), lado(-cv))
+        if t:
+            return tr("Não deu para medir o tom da dublagem com segurança (a trilha dela não bate o bastante com a do "
+                      "filme). Mantendo o tom, as vozes ficam como estão na dublagem; como fita, o tom muda %.0f cents "
+                      "junto com a velocidade.") % abs(cv)
+        return ""
+
+    def _registrar_tom(self, r):
+        texto = self._texto_do_tom(r)
+        if texto:
+            self.log(texto)
+
+    def _linha_da_velocidade(self, r, modo):
+        """A linha da velocidade na janela dos cortes (1.7.1)."""
+        desc = tr(r["descricao_velocidade"]) if r.get("descricao_velocidade") else \
+            tr("a dublagem toca %.3f%% mais rápido que o filme") % ((1.0 / r["atempo"] - 1.0) * 100.0) \
+            if r["atempo"] < 1 else tr("a dublagem toca %.3f%% mais devagar que o filme") % \
+            ((1.0 - 1.0 / r["atempo"]) * 100.0)
+        como = {"fita": tr("como fita (o tom volta ao original, medido pela trilha)"),
+                "tempo": tr("mantendo o tom (o tom da dublagem já está certo, medido pela trilha)")}.get(
+            modo, tr("do jeito que você escolher (não deu para medir o tom)"))
+        return tr("Velocidade: %s. Ela vai ser corrigida %s.") % (desc, como)
+
+    def _perguntar_velocidade(self, r, mus, com_nao_corrigir=True):
         """
         Velocidades diferentes: pergunta como corrigir. Devolve 'fita' (reamostra: o tom acompanha), 'tempo' (atempo:
-        o tom nao muda) ou None (nao corrigir). Musica: 'fita' e o recomendado; dublagem: 'tempo' (como antes).
+        o tom nao muda) ou None (nao corrigir). Musica: 'fita' e o recomendado. Dublagem (1.7.1): o recomendado vem
+        do tom MEDIDO (r["tom"], core.medir_tom); sem medida, 'tempo' (como antes).
         """
         rr = 1.0 / r["atempo"]
         if mus:
@@ -5150,7 +5581,9 @@ class Janela(QMainWindow):
                        "arquivo, SOMENTE a música será convertida para FLAC (o vídeo não é tocado).\n\n"
                        "Atraso depois da correção: %+d ms") % (motivo, r["atraso_ms"])
         else:
-            if r["status"] == "VELOCIDADE":
+            if r["status"] == "VELOCIDADE" or (r.get("descricao_velocidade") and
+                                                abs(musica.cents(r.get("atempo") or 1.0)) >= 1.0):
+                # (1.7.1: numa DERIVA de uma copia PAL, a frase era so o resto da deriva, "0,08 s por hora")
                 motivo = tr(r["descricao_velocidade"])
             else:
                 motivo = tr("o atraso muda %.2f s por hora (velocidades um pouco diferentes)") % \
@@ -5158,11 +5591,15 @@ class Janela(QMainWindow):
             texto = tr("A dublagem e o filme têm VELOCIDADES diferentes:\n%s.\n\nCorrigir a velocidade? Ao gerar o "
                        "arquivo, SOMENTE a dublagem será convertida para FLAC (o vídeo não é tocado).\n\n"
                        "Atraso depois da correção: %+d ms") % (motivo, r["atraso_ms"])
+        decisao = None if mus else (r.get("tom") or {}).get("decisao")
+        tom = "" if mus else self._texto_do_tom(r)
+        if tom:
+            texto += "\n\n" + tom
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Question)
         box.setWindowTitle(NOME_APP)
         box.setText(texto)
-        box.setInformativeText(
+        box.setDetailedText(
             (tr("Como fita: a música é reamostrada, como uma fita tocando um pouco mais rápido ou mais devagar. O tom "
                 "muda junto (aqui %+.1f cents; 100 cents = 1 semitom) e o tempo fica exato.\nSem corrigir, a música "
                 "entra idêntica à master, mas vai saindo de sincronia ao longo do clipe.") if mus else
@@ -5170,13 +5607,20 @@ class Janela(QMainWindow):
                 "muda junto (aqui %+.1f cents; 100 cents = 1 semitom), o tempo fica exato e o som não ganha nenhum "
                 "artefato.\nMantendo o tom: o filtro atempo estica o som sem mudar o tom. Ótimo para falas; em música "
                 "sustentada pode deixar o som levemente \"aguado\".")) % musica.cents(r["atempo"]))
-        b_fita = box.addButton(tr("Corrigir como fita (recomendado para música)") if mus else
-                               tr("Corrigir como fita (o tom acompanha)"), QMessageBox.ButtonRole.AcceptRole)
+        b_fita = ui_botao(box.addButton(tr("Como fita ★") if mus or decisao == "fita" else tr("Como fita"),
+                                        QMessageBox.ButtonRole.AcceptRole),
+                          tr("Corrigir como fita (recomendado para música)") if mus else
+                          tr("Corrigir como fita (recomendado: devolve o tom original)") if decisao == "fita" else
+                          tr("Corrigir como fita (o tom acompanha)"))
         # 1.6: "mantendo o tom" (atempo) e do fluxo de dublagem; numa musica o tempo de cada som variaria alguns ms
-        b_tom = None if mus else box.addButton(tr("Corrigir mantendo o tom (recomendado para falas)"),
-                                                QMessageBox.ButtonRole.AcceptRole)
-        box.addButton(tr("Não corrigir"), QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(b_fita if mus else b_tom)
+        b_tom = None if mus else ui_botao(
+            box.addButton(tr("Manter tom") if decisao == "fita" else tr("Manter tom ★"), QMessageBox.ButtonRole.AcceptRole),
+            tr("Corrigir mantendo o tom (recomendado: o tom já está certo)") if decisao == "tempo" else
+            tr("Corrigir mantendo o tom") if decisao == "fita" else
+            tr("Corrigir mantendo o tom (recomendado para falas)"))
+        if com_nao_corrigir:
+            box.addButton(tr("Não corrigir"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(b_fita if (mus or decisao == "fita") else b_tom)
         box.exec()
         return "fita" if box.clickedButton() is b_fita else \
             ("tempo" if b_tom is not None and box.clickedButton() is b_tom else None)
@@ -5416,17 +5860,19 @@ class Janela(QMainWindow):
             self.tab_em.setRowCount(len(lista))
             for i, e in enumerate(lista):
                 quantia = e["silencio"] - e["remocao"]
-                som = {"pausa": tr("pausa"), "baixo": tr("som baixo"), "alto": tr("SOM ALTO (pode cortar fala)")}.get(
-                    e["som"], "-")
+                som = {"pausa": tr("pausa"), "baixo": tr("som baixo"), "alto": tr("⚠ alto")}.get(e["som"], "-")
+                som_longo = tr("SOM ALTO (pode cortar fala)") if e["som"] == "alto" else som
                 com_original = d is not None and core.preenche_com_original(d, self.film)      # 1.6.8
+                efeito = "− " + tr("Dublagem")
                 if quantia > 0:
+                    efeito = "+ " + (tr("original") if com_original else tr("silêncio"))
                     texto = tr("entra o áudio original (a dublagem não tem esse pedaço)") if com_original else \
                         tr("entra silêncio (a dublagem não tem esse pedaço)")
                 else:
                     texto = tr("sai um pedaço da dublagem (não existe no filme)")
-                for c, v in enumerate((str(i + 1), fmt_tempo_ms(e["t"]), fmt_quantia(quantia), som, texto)):
+                for c, v in enumerate((str(i + 1), fmt_tempo_ms(e["t"]), fmt_quantia(quantia), som, efeito)):
                     it = QTableWidgetItem(v)
-                    it.setToolTip(v)
+                    it.setToolTip({3: som_longo, 4: texto}.get(c, v))
                     if c == 3 and e["som"] == "alto":
                         it.setForeground(QColor(255, 140, 60))
                     self.tab_em.setItem(i, c, it)
@@ -5437,13 +5883,14 @@ class Janela(QMainWindow):
             if d is None:
                 self.lbl_emendas.setText("")
             elif not lista:
-                self.lbl_emendas.setText(tr("Esta dublagem não tem emendas (um atraso só). Para criar uma, clique com "
+                ui_curto(self.lbl_emendas, tr("Sem emendas"), tr("Esta dublagem não tem emendas (um atraso só). Para criar uma, clique com "
                                             "o botão direito na onda ou use \"Adicionar na linha azul\": ela diz "
                                             "quanto silêncio entra (ou sai da dublagem) a partir daquele ponto."))
             else:
                 total_sil = sum(e["silencio"] for e in lista)
                 total_rem = sum(e["remocao"] for e in lista)
-                self.lbl_emendas.setText(tr("Emendas: %d. Silêncio inserido: %.2f s. Removido da dublagem: %.2f s. "
+                ui_curto(self.lbl_emendas, "%d · +%.2f s · −%.2f s" % (len(lista), total_sil, total_rem),
+                         tr("Emendas: %d. Silêncio inserido: %.2f s. Removido da dublagem: %.2f s. "
                                             "Arraste as linhas vermelhas na onda, ou escolha uma na lista.")
                                          % (len(lista), total_sil, total_rem))
             self._sincronizar_controles_emenda(lista)
@@ -6192,7 +6639,7 @@ class Janela(QMainWindow):
                     raise
                 except Exception as e:                  # o arquivo gerado continua la; da para consertar depois
                     msg(tr("Não consegui consertar a ordem agora (%s). Use Ferramentas > Consertar a ordem das "
-                           "faixas de um MKV.") % str(e).strip().splitlines()[-1][:200])
+                           "faixas de um MKV.") % core.resumo_erro(e, 200))
                 if consertou:
                     conf = core.conferir_dublagens(saida, posicoes, ref_saida, nomes, ferr, teste, cancelar, msg, prog)
             sinc = []                                   # 1.6: a prova final de cada musica, pela forma de onda
@@ -6205,7 +6652,7 @@ class Janela(QMainWindow):
                 except core.Cancelado:
                     raise
                 except Exception as e:
-                    msg(tr("   não consegui ler este trecho (%s); pulando") % str(e).strip().splitlines()[-1][:120])
+                    msg(tr("   não consegui ler este trecho (%s); pulando") % core.resumo_erro(e, 120))
                     continue
                 prop = None
                 if not correcao:                        # 1.6.1: trechos curtos do clipe deslocados? (em toda musica:
@@ -6217,7 +6664,7 @@ class Janela(QMainWindow):
                     except core.Cancelado:
                         raise
                     except Exception as e:
-                        msg(tr("   não consegui procurar a causa (%s)") % str(e).strip().splitlines()[-1][:160])
+                        msg(tr("   não consegui procurar a causa (%s)") % core.resumo_erro(e, 160))
                 sinc.append((nome_m, c, prop, d_m))
             return saida, conf, consertou, idiomas, sinc
 
@@ -6545,6 +6992,11 @@ class Janela(QMainWindow):
         if discos:                                  # 1.6.7: um Blu-ray (pasta, ISO ou playlist) vira o filme
             self._abrir_blu_ray(discos[0])
             return
+        pastas = [c for c in outros if os.path.isdir(c)]
+        if pastas and self.film is not None:        # 1.8: uma pasta arrastada com o filme aberto: um album
+            self._adicionar_album(pastas[0])
+            return
+        outros = [c for c in outros if not os.path.isdir(c)]
         if self.film is None and outros:            # o filme/clipe e o primeiro arquivo com imagem de verdade
             def com_imagem(c):
                 try:
@@ -6571,6 +7023,8 @@ class Janela(QMainWindow):
                 self._atual[0].cancelar.set()
                 self._atual[0].wait(5000)
         self.player.parar(silencioso=True)
+        if self._leitor_mini is not None:
+            self._leitor_mini.parar()
         self.carregador.encerrar()        # a leitura das ondas para sem perguntar (recomeca depois)
         self._fechar_blu_ray()            # 1.6.7: uma ISO montada nao fica montada
         ev.accept()
@@ -6921,6 +7375,42 @@ def autoteste(destino=None):
             i18n.definir_show(era)
         return "pedaco falso tirado, show desde %.2f s do video" % ini
 
+    def tom():
+        """1.7.1: o tom de uma copia acelerada como fita e medido no deslocamento certo (e o de uma igual, no zero)."""
+        sr, dur = core.da.SR_AUDIO, 6.0
+        t = np.arange(int(dur * sr)) / sr
+        rng = np.random.default_rng(5)
+        notas = rng.choice([196.0, 246.9, 293.7, 392.0, 493.9, 587.3], int(dur * 4))
+        f = np.repeat(notas, len(t) // len(notas) + 1)[:len(t)]
+        x = sum(np.sin(2 * np.pi * h * np.cumsum(f) / sr) / h for h in range(1, 6))
+        vel = 25.0 / (24000.0 / 1001.0)
+        y = np.interp(np.arange(0, len(x) - 1, vel), np.arange(len(x)), x)       # tocado 4,27% mais rapido
+        g = core._grade_do_tom()
+        a, b = (core._espectro_do_tom((v * 8000).astype(np.int16), g) for v in (x, y[:len(x)] if len(y) >= len(x)
+                                                                                 else np.pad(y, (0, len(x) - len(y)))))
+        c, v = core._curva_do_tom(a, b)
+        pico = float(c[int(np.argmax(v))])
+        esperado = 1200.0 * np.log2(vel)
+        assert abs(pico - esperado) <= core.TOM_TOL, (pico, esperado)
+        c0, v0 = core._curva_do_tom(a, a)
+        assert float(c0[int(np.argmax(v0))]) == 0.0
+        return "copia PAL: %+.0f cents (esperado %+.1f)" % (pico, esperado)
+
+    def album():
+        """1.8: o album: faixas seguidas no album e no video viram um pedaco so; cada musica e achada no video."""
+        al = core.alinhamento
+        ped = al._juntar_pedacos_do_album([[10.0, 60.0, 50.0, 1.0], [60.002, 110.0, 100.0, 1.0],
+                                           [116.0, 166.0, 0.0, 1.0005]])
+        assert ped == [[10.0, 110.0, 50.0, 1.0], [116.0, 166.0, 0.0, 1.0005]], ped
+        a = album_mod.Album(pasta="", nome="x", sr=1000, faixas=[
+            album_mod.FaixaAlbum("1", "Um", inicio=0, amostras=50000), album_mod.FaixaAlbum("2", "Dois", inicio=50000,
+                                                                                           amostras=50000),
+            album_mod.FaixaAlbum("3", "Tres", inicio=100000, amostras=50000)])
+        caps = album_mod.capitulos(a, ped, 1.0, 200.0, "Abertura")
+        assert [(round(t, 3), n) for t, n in caps] == [(0.0, "Abertura"), (10.0, "Dois"), (60.0, "Tres"),
+                                                       (116.0, "Um")], caps
+        return "%d capitulos" % len(caps)
+
     def video():
         # 1.6.8: a divisao A | Y | B de uma sequencia de semelhancas (o ponto exato de uma emenda pela imagem)
         sA = np.array([0.95] * 30 + [0.1] * 5 + [0.0] * 40)
@@ -6995,6 +7485,8 @@ def autoteste(destino=None):
     passo("camadas", camadas)
     passo("original", original)
     passo("show", show)
+    passo("tom", tom)
+    passo("album", album)
     passo("video", video)
     passo("legendas", legendas)
     passo("audio-qt", lambda: "QtMultimedia " + ("ok" if TEM_AUDIO else "AUSENTE"))

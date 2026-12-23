@@ -59,8 +59,9 @@ import EternalDub_camadas as camadas
 import EternalDub_mpls as mpls
 import EternalDub_video as video_mod
 import EternalDub_legendas as legendas_mod
+import EternalDub_album as album_mod
 
-VERSAO_NUCLEO = "1.7.0"
+VERSAO_NUCLEO = "1.8.2"
 for _mod, _ver in ((da, "VERSAO_DETECTOR"), (musica, "VERSAO_MUSICA"), (alinhamento, "VERSAO_ALINHAMENTO"),
                    (video_mod, "VERSAO_VIDEO"), (legendas_mod, "VERSAO_LEGENDAS"),
                    (master, "VERSAO_MASTER"), (fluxo, "VERSAO_FLUXO"), (camadas, "VERSAO_CAMADAS"),
@@ -821,9 +822,11 @@ def resumir(res):
             "tempo_grupos": res.get("tempo_grupos", "dublagem"), "musica": bool(res.get("musica")),
             "fita_ms": res.get("fita_ms"), "motivo": res.get("motivo", ""),
             # 1.6 (musica): o alinhamento guiado por referencia ja traz os pedacos e a prova de cada corte
-            "pedacos": [[round(float(v), 4) for v in ped] for ped in res.get("pedacos", [])],
+            # (1.8: o 4o elemento, a velocidade propria de um pedaco de album, vai sem arredondar)
+            "pedacos": [[round(float(v), 4) for v in ped[:3]] + [float(v) for v in ped[3:]]
+                        for ped in res.get("pedacos", [])],
             "atempo_pedacos": float(res.get("atempo", 1.0 / r)),
-            "relatorio": relatorio_do_alinhamento(res) if res.get("motor") == "referencia" else None}
+            "relatorio": relatorio_do_alinhamento(res) if res.get("motor") in ("referencia", "album") else None}
 
 
 def relatorio_do_alinhamento(res):
@@ -861,7 +864,7 @@ def _sondar_cache(caminho):
 
 
 def detectar(film_caminho, film_pos, dub_caminho, dub_pos, cancelar=None, msg=None, prog=None, completo=False,
-             completo_se_falhar=False, musica=False, fluxo_da_faixa=None, ao_vivo=False):
+             completo_se_falhar=False, musica=False, fluxo_da_faixa=None, ao_vivo=False, album=None):
     """
     Detecta o atraso pelo FLUXO da faixa (fluxo_da_faixa: 'dublagem' ou 'musica'; `musica=True` e o jeito antigo de
     dizer 'musica'). O resultado leva "fluxo": so pode ser aplicado a faixas desse fluxo (fluxo.conferir_resultado).
@@ -875,17 +878,39 @@ def detectar(film_caminho, film_pos, dub_caminho, dub_pos, cancelar=None, msg=No
     (EternalDub_alinhamento): alem do atraso e da velocidade, o resultado ja traz os pedacos e a prova de cada corte.
     ao_vivo (1.7, SHOW): depois, cada pedaco precisa da prova da forma de onda (alinhamento.resultado_ao_vivo); o
     resultado leva "vivo" (pedacos tirados e aparados).
+    album (1.8, MUSICA): o EternalDub_album.Album (ou o dict dele) de que a faixa e o album montado: cada faixa do
+    disco e achada e alinhada no video separadamente (alinhamento.alinhar_album); o resultado leva "album" (por faixa).
     """
     fluxo_da_faixa = fluxo_da_faixa or (fluxo.MUSICA if musica else fluxo.DUBLAGEM)
     fluxo.exigir(fluxo_da_faixa, "alinhar_referencia" if fluxo_da_faixa == fluxo.MUSICA else "detectar_dublagem")
+    if album is not None and not isinstance(album, album_mod.Album):
+        album = album_mod.Album.de_dict(album)
     res = _detectar(film_caminho, film_pos, dub_caminho, dub_pos, cancelar, msg, prog, completo, completo_se_falhar,
-                    fluxo_da_faixa == fluxo.MUSICA, bool(ao_vivo) and fluxo_da_faixa == fluxo.MUSICA)
+                    fluxo_da_faixa == fluxo.MUSICA, bool(ao_vivo) and fluxo_da_faixa == fluxo.MUSICA,
+                    album if fluxo_da_faixa == fluxo.MUSICA else None)
     res["fluxo"] = fluxo_da_faixa
+    if fluxo_da_faixa == fluxo.DUBLAGEM:
+        res["tom"] = tom_do_resultado(film_caminho, film_pos, dub_caminho, dub_pos, res, cancelar, msg)
     return res
 
 
+def tom_do_resultado(film_caminho, film_pos, dub_caminho, dub_pos, r, cancelar=None, msg=None):
+    """1.7.1: numa dublagem em outra velocidade, mede o tom (medir_tom) para a correcao ser a certa nos DOIS caminhos
+    (velocidade so, ou cortes + velocidade). None se a velocidade e a mesma ou a deteccao nao achou nada."""
+    if r.get("status") not in ("VELOCIDADE", "DERIVA", "CORTES") or r.get("confianca") == "BAIXA":
+        return None
+    if abs(musica.cents(r.get("atempo") or 1.0)) < 0.05:
+        return None
+    if msg and abs(musica.cents(r.get("atempo") or 1.0)) >= TOM_INAUDIVEL:
+        msg(tr("Medindo o tom da dublagem pela trilha que ela tem em comum com o filme (música e efeitos)..."))
+    try:
+        return medir_tom(film_caminho, film_pos, dub_caminho, dub_pos, r, cancelar)
+    except Exception as e:                          # a medida do tom so ajuda a escolher: nunca derruba a deteccao
+        return {"decisao": None, "motivo": "erro", "erro": str(e), "cents_velocidade": -musica.cents(r["atempo"])}
+
+
 def _detectar(film_caminho, film_pos, dub_caminho, dub_pos, cancelar, msg, prog, completo, completo_se_falhar,
-              musica, ao_vivo=False):
+              musica, ao_vivo=False, album=None):
     cancelar = cancelar or threading.Event()
     msg = msg or (lambda m: None)
     prog = prog or (lambda v: None)
@@ -924,6 +949,16 @@ def _detectar(film_caminho, film_pos, dub_caminho, dub_pos, cancelar, msg, prog,
         msg(tr("Alinhando a música pelo som do clipe (continuidade primeiro; um corte só vale com prova dos dois "
                "lados)..."))
         xa, xb = a.astype(np.float32) / 32768.0, b.astype(np.float32) / 32768.0
+        if album is not None and album.faixas:                 # 1.8: um album inteiro, faixa por faixa
+            msg(tr("Álbum: achando cada uma das %d faixas no vídeo e alinhando-a ali (em qualquer ordem, cada uma com a "
+                   "velocidade dela)...") % len(album.faixas))
+            res = alinhamento.alinhar_album(xa, xb, [f.inicio / float(album.sr) for f in album.faixas],
+                                            cancelar=cancelar, msg=msg, prog=lambda f: prog(90 + int(9 * f)),
+                                            ao_vivo=ao_vivo)
+            out = resumir(res)
+            out.update(vivo=res.get("vivo"), ao_vivo=bool(ao_vivo), album=res.get("album"),
+                       velocidades_por_faixa=bool(res.get("velocidades_por_faixa")))
+            return out
         res = da.analisar_musica(xa, xb, faixa_dub=dub_pos, cancelar=cancelar, prog=lambda f: prog(90 + int(9 * f)))
         if ao_vivo:                                            # 1.7: show: cada pedaco com a prova da onda
             msg(tr("Conferindo cada pedaço pela forma de onda (onde o áudio do show não está, fica o som do "
@@ -939,6 +974,144 @@ def _detectar(film_caminho, film_pos, dub_caminho, dub_pos, cancelar, msg, prog,
     prog(95)
     return resumir(da.analisar("audio", fa_, fb_, da.TAXA_AUDIO,
                                _args_deteccao(dub_pos, min(len(a), len(b)) / da.SR_AUDIO)))
+
+
+# ----------------------------------------------------------------- o tom da dublagem (1.7.1)
+# Quando a dublagem toca em outra velocidade (o caso classico: DVD feito de uma copia PAL, 25 qps em vez de 23,976,
+# 4,27% mais rapido), ha dois jeitos de corrigir: como FITA (reamostra: o tom volta junto com a velocidade) ou
+# MANTENDO O TOM (atempo). Qual e o certo depende de como a copia foi feita: se a velocidade subiu e o tom subiu
+# junto (a maioria das copias PAL), a fita devolve as vozes ao tom em que foram gravadas e o atempo deixaria todas
+# elas 72 cents mais agudas; se quem fez a copia ja corrigiu o tom, o atempo e o certo e a fita as deixaria graves.
+# A dublagem traz a mesma trilha do filme (musica e efeitos): comparando o espectro dos dois nos mesmos momentos,
+# da para MEDIR o tom da dublagem em relacao ao do filme e escolher o jeito certo.
+TOM_F0, TOM_F1 = 150.0, 3800.0      # faixa do espectro comparado (Hz)
+TOM_PASSO = 2.0                     # cents por ponto da grade em escala log
+TOM_ALISAR = 50.0                   # tira a curva lenta do espectro (equalizacoes diferentes das duas copias)
+TOM_MAX = 150.0                     # procura deslocamentos de ate +-150 cents
+TOM_JANELA_S = 6.0                  # cada comparacao usa 6 s do filme
+TOM_JANELAS = 12
+TOM_TOL = 8.0                       # um pico a ate 8 cents do esperado conta como "la"
+TOM_MARGEM = 0.08                   # vantagem minima (correlacao media) do tom escolhido sobre o outro
+TOM_INAUDIVEL = 10.0                # abaixo disso (ex.: 23,976 x 24 qps, 1,7 cents) ninguem ouve a diferenca de tom
+
+
+def _grade_do_tom():
+    return TOM_F0 * 2.0 ** (np.arange(0.0, 1200.0 * np.log2(TOM_F1 / TOM_F0), TOM_PASSO) / 1200.0)
+
+
+def _espectro_do_tom(x, grade):
+    """Espectro medio (log, escala de cents, sem a curva lenta, norma 1) de um trecho mono int16 a 8 kHz."""
+    n = 16384                                       # 2 s: 0,5 Hz por ponto (1 cent a 1 kHz = 0,6 Hz)
+    if x is None or len(x) < n:
+        return None
+    x = x.astype(np.float64) / 32768.0
+    w = np.hanning(n)
+    acc = np.zeros(n // 2 + 1)
+    for i in range(0, len(x) - n + 1, n // 2):
+        acc += np.abs(np.fft.rfft(x[i:i + n] * w)) ** 2
+    if acc.max() <= 1e-12:
+        return None
+    lg = np.log(np.interp(grade, np.fft.rfftfreq(n, 1.0 / da.SR_AUDIO), acc) + 1e-12)
+    k = int(round(TOM_ALISAR / TOM_PASSO))
+    lg = lg - np.convolve(lg, np.ones(2 * k + 1) / (2 * k + 1), mode="same")
+    lg = lg[k:-k] - lg[k:-k].mean()
+    nrm = float(np.linalg.norm(lg))
+    return lg / nrm if nrm > 1e-9 else None
+
+
+def _curva_do_tom(a, b):
+    """Correlacao do espectro do filme (a) com o da dublagem (b) deslocado de c cents (b mais agudo: c > 0)."""
+    ks = np.arange(-int(TOM_MAX / TOM_PASSO), int(TOM_MAX / TOM_PASSO) + 1)
+    v = np.array([float(np.dot(a[:len(a) - k], b[k:])) if k >= 0 else float(np.dot(a[-k:], b[:len(b) + k]))
+                  for k in ks])
+    return ks * TOM_PASSO, v
+
+
+def janelas_do_tom(r, fim_filme, fim_dub, n=TOM_JANELAS, dur=TOM_JANELA_S):
+    """
+    Onde comparar: [(tempo no filme, tempo na dublagem)], espalhados pelos trechos em que a deteccao achou a
+    dublagem (cada grupo com o atraso dele; sem grupos, o filme inteiro com o atraso principal). Pula o 1o minuto
+    (aberturas costumam ser diferentes). Dublagem no tempo do filme: t_filme = atraso + t_dub / atempo.
+    """
+    at = float(r.get("atempo") or 1.0)
+    grupos = r.get("grupos") or []
+    faixas = []
+    for g in grupos:
+        atr = g["atraso_ms"] / 1000.0
+        ini, fim = float(g["ini"]), float(g["fim"])
+        if r.get("tempo_grupos", "dublagem") != "filme":       # grupos no tempo da dublagem
+            ini, fim = atr + ini / at, atr + fim / at
+        faixas.append((ini, fim, atr))
+    if not faixas:
+        atr = r.get("atraso_ms", 0) / 1000.0
+        faixas.append((max(0.0, atr), atr + float(fim_dub or 0.0) / at, atr))
+    out = []
+    usaveis = [(max(ini, 60.0) + 2.0, min(fim, float(fim_filme or fim)) - dur - 2.0, atr) for ini, fim, atr in faixas]
+    usaveis = [u for u in usaveis if u[1] > u[0]]
+    total = sum(u[1] - u[0] for u in usaveis)
+    if total <= 0:
+        return out
+    for i in range(n):
+        alvo = (i + 0.5) / n * total
+        for ini, fim, atr in usaveis:
+            if alvo <= fim - ini:
+                t = ini + alvo
+                td = (t - atr) * at
+                if td >= 0 and (not fim_dub or td + dur * at <= fim_dub):
+                    out.append((t, td))
+                break
+            alvo -= fim - ini
+    return out
+
+
+def medir_tom(film_caminho, film_pos, dub_caminho, dub_pos, r, cancelar=None):
+    """
+    Mede o tom da dublagem em relacao ao do filme (pela trilha que os dois tem: musica e efeitos) e diz como
+    corrigir a velocidade: {"cents_velocidade": quanto a velocidade da dublagem muda o tom (dublagem mais rapida e
+    o tom subiu junto: > 0), "cents_medido": o deslocamento achado, "no_tom_da_velocidade"/"no_mesmo_tom":
+    correlacao media nos dois candidatos, "janelas", "a_favor", "decisao": "fita" | "tempo" | None, "motivo"}.
+    None se a velocidade e a mesma.
+    """
+    at = float(r.get("atempo") or 1.0)
+    cv = -musica.cents(at)                          # a dublagem mais rapida (atempo < 1) tem o tom cv cents acima
+    if abs(cv) < 0.05:
+        return None
+    base = {"cents_velocidade": cv, "cents_medido": None, "no_tom_da_velocidade": 0.0, "no_mesmo_tom": 0.0,
+            "janelas": 0, "a_favor": 0}
+    if abs(cv) < TOM_INAUDIVEL:
+        return dict(base, decisao="fita", motivo="inaudivel")
+    fa, fd = _sondar_cache(film_caminho), _sondar_cache(dub_caminho)
+    cf, cd = fa.audios[film_pos].codec, fd.audios[dub_pos].codec
+    grade = _grade_do_tom()
+    soma, picos, c = None, [], None
+    for t, td in janelas_do_tom(r, fa.fim_audio(film_pos), fd.fim_audio(dub_pos)):
+        if cancelar is not None and cancelar.is_set():
+            break
+        try:
+            a = _espectro_do_tom(trecho(film_caminho, film_pos, t, TOM_JANELA_S, cf, cancelar), grade)
+            b = _espectro_do_tom(trecho(dub_caminho, dub_pos, td, TOM_JANELA_S * at, cd, cancelar), grade)
+        except Exception:
+            continue
+        if a is None or b is None or len(a) != len(b):
+            continue
+        c, v = _curva_do_tom(a, b)
+        picos.append(float(c[int(np.argmax(v))]))
+        soma = v if soma is None else soma + v
+    n = len(picos)
+    if n < 4:
+        return dict(base, janelas=n, decisao=None, motivo="poucas_janelas")
+    media = soma / n
+    perto = lambda alvo: float(media[np.abs(c - alvo) <= TOM_TOL].max())
+    na_vel, no_zero = perto(cv), perto(0.0)
+    medido = float(c[int(np.argmax(media))])
+    a_favor_vel = sum(abs(p - cv) <= TOM_TOL for p in picos)
+    a_favor_zero = sum(abs(p) <= TOM_TOL for p in picos)
+    out = dict(base, cents_medido=medido, no_tom_da_velocidade=na_vel, no_mesmo_tom=no_zero, janelas=n)
+    if abs(medido - cv) <= TOM_TOL and na_vel - no_zero >= TOM_MARGEM and a_favor_vel >= n / 2.0:
+        return dict(out, a_favor=a_favor_vel, decisao="fita", motivo="tom_subiu_junto")
+    if abs(medido) <= TOM_TOL and no_zero - na_vel >= TOM_MARGEM and a_favor_zero >= n / 2.0:
+        return dict(out, a_favor=a_favor_zero, decisao="tempo", motivo="tom_ja_corrigido")
+    return dict(out, a_favor=max(a_favor_vel, a_favor_zero), decisao=None, motivo="sem_certeza")
 
 
 def detectar_video(arquivo_filme, arquivo_dub, msg=None, cancelar=None, fluxo_da_faixa=fluxo.DUBLAGEM):
@@ -976,15 +1149,16 @@ def mapa_da_musica(r, dur_musica=0.0):
     atempo = float(r.get("atempo_pedacos", r.get("atempo", 1.0)) or 1.0)
     rel = r.get("relatorio") or {}
     cortes = rel.get("cortes", [])
-    trechos = [{"ini": fi, "fim": ff, "atraso": fi - di / atempo, "boas": 1, "z": 0.0} for fi, ff, di in pedacos]
-    fim_usado = max((di + (ff - fi) * atempo for fi, ff, di in pedacos), default=0.0)
+    vp = [musica.vel_do_pedaco(p, atempo) for p in pedacos]        # (1.8: pedacos de album com a velocidade deles)
+    trechos = [{"ini": fi, "fim": ff, "atraso": fi - di / at, "boas": 1, "z": 0.0} for fi, ff, di, at in vp]
+    fim_usado = max((di + (ff - fi) * at for fi, ff, di, at in vp), default=0.0)
     return {"pedacos": pedacos, "trechos": trechos, "atempo": atempo, "fluxo": fluxo.MUSICA,
             "cortes": [{"t": c["t"], "delta": c["silencio_s"] - c["salto_s"] / atempo} for c in cortes],
             "concordancia": 100.0 * float(rel.get("cobertura", 0.0)),
             "silencio_s": float(sum(c["silencio_s"] for c in cortes)),
             "removido_s": float(sum(c["salto_s"] for c in cortes if c["salto_s"] > 0)),
             "repetido_s": float(-sum(c["salto_s"] for c in cortes if c["salto_s"] < 0)),
-            "inicio_fora_s": float(min((di for _fi, _ff, di in pedacos), default=0.0)),
+            "inicio_fora_s": float(min((p[2] for p in pedacos), default=0.0)),
             "fim_fora_s": float(max(0.0, dur_musica - fim_usado)) if dur_musica else 0.0,
             "centro_ms": float(r.get("atraso_ms", 0)), "relatorio": rel, "status": r.get("status"),
             "confianca": r.get("confianca"), "resultado": r}
@@ -1009,8 +1183,9 @@ def aplicar_alinhamento(d, r, cortar=True):
     d.relatorio = relatorio_do_alinhamento(m["relatorio"]) if m["relatorio"] else None
     if d.relatorio is not None and r.get("vivo"):
         d.relatorio["vivo"] = r["vivo"]
-    if cortar and (len(m["pedacos"]) > 1 or (getattr(d, "ao_vivo", False) and m["pedacos"] and
-                                             not _um_atraso_basta(m["pedacos"][0], m["atempo"], r))):
+    if cortar and (len(m["pedacos"]) > 1 or musica.velocidades_por_pedaco(m["pedacos"]) or
+                   (getattr(d, "ao_vivo", False) and m["pedacos"] and
+                    not _um_atraso_basta(m["pedacos"][0], m["atempo"], r))):
         d.trechos, d.atraso_ms = [list(x) for x in m["pedacos"]], 0
     else:
         d.trechos, d.atraso_ms = None, int(r["atraso_ms"])
@@ -1022,7 +1197,7 @@ def _um_atraso_basta(ped, atempo, r):
     1.7 (show): um pedaco so pode virar "um atraso" (copia exata) se for exatamente o que o atraso faz: a master desde o
     comeco dela (ou desde o comeco do video) ate o fim dela ou do video, sem nada aparado pela prova da onda.
     """
-    fi, ff, di = ped
+    fi, ff, di = ped[:3]
     aj = int(r["atraso_ms"]) / 1000.0
     if (r.get("vivo") or {}).get("aparados"):
         return False
@@ -1235,6 +1410,15 @@ def aplicar_fita(d, res):
     d.fita_sinc = res.get("sinc") or assinatura_fita(d)
 
 
+def resumo_erro(e, maximo=160):
+    """
+    1.8.1: a ultima linha do texto de um erro, para o Registro. Um erro sem texto (MemoryError, por exemplo) da o
+    nome do tipo (antes, o tratamento do erro quebrava com IndexError e a tarefa inteira falhava).
+    """
+    linhas = str(e).strip().splitlines()
+    return (linhas[-1] if linhas else type(e).__name__)[:maximo]
+
+
 # ----------------------------------------------------------------- 1.6.1: trechos curtos deslocados (a correcao)
 def micro_desvios_da_musica(film, ref_pos, d, cancelar=None, msg=None, prog=None):
     """
@@ -1254,22 +1438,37 @@ def micro_desvios_da_musica(film, ref_pos, d, cancelar=None, msg=None, prog=None
     a, b = _audio_leve_do_clipe_e_da_musica(film, ref_pos, d, cancelar, prog)     # (o clipe ja desinvertido)
     msg(tr("Procurando, quadro a quadro, trechos curtos do clipe com a música deslocada..."))
     pedacos = pedacos_efetivos(d)
-    atr, inis, fins = alinhamento._trilhas_dos_pedacos(pedacos, d.atempo)
-    achados, _recusados = alinhamento.micro_desvios(a, b, da.SR_AUDIO, d.atempo, atr, inis, fins, curva_fita(d),
-                                                    1.0, cancelar)
+    # 1.8: um album traz a velocidade de cada pedaco: a busca e feita por grupo de pedacos com a mesma velocidade
+    por_pedaco = musica.velocidades_por_pedaco(pedacos)
+    grupos = {}
+    for p in pedacos:
+        grupos.setdefault(musica.vel_do_pedaco(p, d.atempo)[3], []).append(p)
+    achados = []
+    # o clipe e a master filtrados uma vez so (1.8.1: num album, um grupo por velocidade)
+    bandas = (musica._banda(a, da.SR_AUDIO), musica._banda(b, da.SR_AUDIO)) if len(grupos) > 1 else None
+    for v, sub in grupos.items():
+        atr, inis, fins = alinhamento._trilhas_dos_pedacos(sub, v)
+        ach, _recusados = alinhamento.micro_desvios(a, b, da.SR_AUDIO, v, atr, inis, fins, curva_fita(d), 1.0,
+                                                    cancelar, bandas)
+        for x in ach:
+            x["vel"] = v
+        achados += ach
     res = {"achados": achados, "trechos": None, "cortes": [], "sinc": assinatura_sinc(d)}
     if not achados:
         return res
     aj = d.atraso_ms / 1000.0
-    res["trechos"] = [[round(fi - aj, 6), round(ff - aj, 6), round(di, 6)]
-                      for fi, ff, di in alinhamento.pedacos_com_micro(pedacos, d.atempo, achados)]
+    novos = []
+    for v, sub in grupos.items():
+        for fi, ff, di in alinhamento.pedacos_com_micro(sub, v, [x for x in achados if x["vel"] == v]):
+            novos.append([round(fi - aj, 6), round(ff - aj, 6), round(di, 6)] + ([v] if por_pedaco else []))
+    res["trechos"] = sorted(novos, key=lambda p: p[0])
     for x in achados:                            # (salto_s > 0: a master pula para frente, como no relatorio)
         if not x["ponta_ini"]:
-            res["cortes"].append({"t": float(x["ini"]), "salto_s": float(-x["d"] * d.atempo), "silencio_s": 0.0,
+            res["cortes"].append({"t": float(x["ini"]), "salto_s": float(-x["d"] * x["vel"]), "silencio_s": 0.0,
                                   "tipo": "micro", "ncc_antes": float(x["s_antes"]), "ncc_depois": float(x["s_dentro"]),
                                   "ganho_antes": float(x["ganho_antes"]), "ganho_depois": float(x["ganho"])})
         if not x["ponta_fim"]:
-            res["cortes"].append({"t": float(x["fim"]), "salto_s": float(x["d"] * d.atempo), "silencio_s": 0.0,
+            res["cortes"].append({"t": float(x["fim"]), "salto_s": float(x["d"] * x["vel"]), "silencio_s": 0.0,
                                   "tipo": "micro", "ncc_antes": float(x["s_dentro"]), "ncc_depois": float(x["s_depois"]),
                                   "ganho_antes": float(x["ganho"]), "ganho_depois": float(x["ganho_depois"])})
     res["cortes"].sort(key=lambda c: c["t"])
@@ -1743,6 +1942,10 @@ class Dublagem:
     #     quais faixas saem. Nao some quando a sincronia muda: as traducoes ficam presas a cada fala da legenda de
     #     origem, e as falas que entram sao escolhidas de novo pelos trechos da sincronia nova.
     legenda_trechos: dict = None
+    # --- 1.8: ALBUM: a faixa e um album inteiro juntado (EternalDub_album.Album.para_dict: a pasta, as faixas e onde
+    #     cada uma comeca no album montado). Cada faixa e alinhada no video sozinha (com a velocidade dela); depois,
+    #     capitulos com os nomes das musicas e o relatorio de quais musicas o video tem.
+    album: dict = None
 
     def chave(self):
         return (os.path.abspath(self.arquivo), self.faixa)
@@ -1788,7 +1991,7 @@ class LegendaExterna:
         return (os.path.abspath(self.arquivo), self.faixa)
 
 
-PROJETO_VERSAO = 12       # 12: o show / ao vivo (Dublagem.ao_vivo);
+PROJETO_VERSAO = 13       # 13: o album (Dublagem.album); 12: o show / ao vivo (Dublagem.ao_vivo);
 #                          11: a legenda dos trechos sem dublagem (Dublagem.legenda_trechos, LegendaExterna.trechos);
 #                          10: o audio original nos buracos da dublagem (preservar_original e companhia);
 #                           9: camadas (falas do clipe por cima da master);
@@ -2062,7 +2265,8 @@ def plano_de_pedacos(pedacos, atempo, sr, limite_s=None):
     r = 1.0 / float(atempo or 1.0)
     lim = int(round(limite_s * sr)) if limite_s else None
     plano = []
-    for fi, ff, di in sorted(pedacos, key=lambda x: x[0]):
+    for p in sorted(pedacos, key=lambda x: x[0]):
+        fi, ff, di = p[:3]
         o0, o1, i0 = int(round(fi * sr)), int(round(min(ff, 1e7) * sr)), int(round(di * r * sr))
         if lim is not None:
             o1 = min(o1, lim)
@@ -2575,9 +2779,9 @@ def _lacunas(d, film, limite_s=None, minimo_s=0.0):
     if fim_a:
         fim = min(fim, fim_a) if fim else fim_a
     dur = duracao_da_faixa(d)
-    a = float(d.atempo or 1.0)
     cobertos = []
-    for fi, ff, di in sorted(pedacos_efetivos(d)):
+    for p in sorted(pedacos_efetivos(d)):
+        fi, ff, di, a = musica.vel_do_pedaco(p, d.atempo)
         fim_ped = min(ff, fi + (dur - di) / a) if dur else ff
         if fim_ped > fi:
             cobertos.append((max(0.0, fi), fim_ped))
@@ -2616,7 +2820,9 @@ def medir_ganho_original(film_caminho, pos, d, cancelar=None):
     sr, Q, at = da.SR_AUDIO, ORIGINAL_QUADRO_S, float(d.atempo or 1.0)
     nq, nd = int(Q * sr), max(1, int(round(Q * at * sr)))
     difs = []
-    for fi, ff, di in pedacos_efetivos(d):
+    for p in pedacos_efetivos(d):
+        fi, ff, di, at = musica.vel_do_pedaco(p, d.atempo)
+        nd = max(1, int(round(Q * at * sr)))
         ff = min(ff, len(a) / sr, fi + (len(b) / sr - di) / at)
         t = max(0.0, fi) + 0.5
         while t + Q <= ff - 0.5:
@@ -2738,7 +2944,7 @@ def pedacos_efetivos(d):
     """Pedacos de uma dublagem processada: o mapa (com o ajuste fino) ou, so com velocidade, um pedaco unico."""
     aj = d.atraso_ms / 1000.0
     if d.trechos:
-        return [[fi + aj, ff + aj, di] for fi, ff, di in d.trechos]
+        return [[p[0] + aj, p[1] + aj] + list(p[2:]) for p in d.trechos]
     # tempo_filme = tempo_dub / atempo + atraso
     return [[max(0.0, aj), 1e7, max(0.0, -aj) * d.atempo]]
 
@@ -2815,7 +3021,14 @@ def _preparar_dublagens(dubs, film, tmp, ferr, msg, prog=None, cancelar=None, te
                 msg(tr("Dublagem %d: corrigindo a velocidade (só esta dublagem vira FLAC, sem perdas)...") % i)
             novo = os.path.join(tmp, "dub%d_sincronizada.mka" % i)
             relatorio = None
-            if d.eh_musica() and master.cabe_na_memoria(src, idx, ferr, duracao_da_faixa(d)):
+            na_memoria = d.eh_musica() and master.cabe_na_memoria(src, idx, ferr, duracao_da_faixa(d),
+                                                                  album=bool(d.album))
+            if not na_memoria and musica.velocidades_por_pedaco(d.trechos):
+                raise RuntimeError(tr("Música %d: este álbum tem faixas em velocidades diferentes e só pode ser montado "
+                                      "na memória, mas é grande demais para ela (mais de %d h ou de %d GB). Divida o "
+                                      "álbum em partes menores.") % (i, int(master.ALBUM_DUR_MAX_S // 3600),
+                                                                      int(master.ALBUM_BYTES_MAX // 1024 ** 3)))
+            if na_memoria:
                 # 1.6: a master inteira na memoria, conferida, e cada amostra tirada dela pelo indice
                 fluxo.exigir(d.tipo, "montar_musica")
                 espec = especificacao_camadas(film, d)
@@ -2941,6 +3154,31 @@ def faixa_do_filme_como_dublagem(film, pos):
 
 # o MKA nao aceita o LPCM do DVD e do Blu-ray como ele esta (o EternalRemux faz o mesmo: vira FLAC, mesmas amostras)
 CODECS_LPCM_DE_DISCO = ("pcm_dvd", "pcm_bluray")
+
+
+def _inicio_da_faixa(caminho, pos, ferr):
+    """Onde a faixa de audio `pos` comeca, contado do comeco do arquivo (o FFmpeg leva o arquivo para o zero)."""
+    p = subprocess.run([ferr.ffprobe, "-v", "error", "-select_streams", "a:%d" % pos, "-show_entries",
+                        "stream=start_time:format=start_time", "-of", "json", caminho], stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, creationflags=CRIAR_SEM_JANELA)
+    try:
+        j = json.loads(p.stdout.decode("utf-8", "replace"))
+        a = _flt((j.get("streams") or [{}])[0].get("start_time")) or 0.0
+        f = _flt((j.get("format") or {}).get("start_time")) or 0.0
+        return max(0.0, a - f)
+    except (ValueError, IndexError):
+        return 0.0
+
+
+def args_flac_do_lpcm(info, saida="-c:a"):
+    """
+    1.8.2: argumentos do FFmpeg para gravar o LPCM de DVD/Blu-ray em FLAC com as MESMAS amostras (16 bits fica 16,
+    20/24 bits fica 24). `saida` = o especificador da faixa ("-c:a", "-c:a:2"...).
+    """
+    n = saida.split(":", 2)[2] if saida.count(":") == 2 else None
+    fmt = ["-sample_fmt" + (":a:%s" % n if n is not None else ""), "s16"] if info.get("bits", 0) and \
+        info["bits"] <= 16 else []
+    return [saida, "flac", "-compression_level" + (":a:%s" % n if n is not None else ""), "8"] + fmt
 
 
 def exportar_audio(film, d, saida, formato, ferr, msg=None, prog=None, cancelar=None, ref_pos=None):
@@ -3934,6 +4172,19 @@ def comando_ffmpeg(film, fontes, saida, teste, ferr, tmp, msg, cancelar=None, or
         if atraso < 0:
             msg(tr("Dublagem %d: cortando o começo da dublagem (cópia exata, sem recodificar)...") % k)
             corte = os.path.join(tmp, "dub%d_corte.mka" % k)
+            info_src = _sondar_faixa_audio(src, idx, ferr)
+            if info_src["codec"] in CODECS_LPCM_DE_DISCO:
+                # 1.8.2: LPCM de DVD/Blu-ray: o MKA nao aceita como esta. Primeiro a faixa inteira vira FLAC com as
+                # mesmas amostras (lida do comeco do arquivo: o LPCM de 20/24 bits so decodifica certo a partir do
+                # inicio do fluxo; os horarios continuam os mesmos); depois o corte de sempre, por copia do FLAC.
+                inteira = os.path.join(tmp, "dub%d_lpcm_em_flac.mka" % k)
+                # horarios seguidos a partir da 1a amostra (como a faixa toca inteira): os pacotes de LPCM podem
+                # trazer horarios que andam uns milissegundos em relacao as amostras, e o corte escolhe pelo horario
+                ini_a = _inicio_da_faixa(src, idx, ferr)
+                _rodar([ferr.ffmpeg, "-y", "-v", "error", "-nostdin", "-i", src, "-map", "0:a:%d" % idx,
+                        "-af", "asetpts=N/SR/TB+%.6f/TB" % ini_a] + args_flac_do_lpcm(info_src) + [inteira],
+                       cancelar=cancelar)
+                src, idx = inteira, 0
             _rodar([ferr.ffmpeg, "-y", "-v", "error", "-nostdin", "-i", src, "-map", "0:a:%d" % idx, "-c", "copy",
                     "-ss", "%dms" % (-atraso), corte], cancelar=cancelar)
             # A copia so corta entre quadros de audio: o primeiro quadro que fica comeca um pouco DEPOIS do ponto
@@ -3969,6 +4220,17 @@ def comando_ffmpeg(film, fontes, saida, teste, ferr, tmp, msg, cancelar=None, or
         cmd += ["-i", x["src"]]
         mapa_leg[id(x["l"])] = "%d:s:%d" % (n_entradas, x["idx"])
         n_entradas += 1
+    # 1.8: capitulos com os nomes das musicas de um album (so se o filme nao tem capitulos: os dele mandam)
+    entrada_cap = None
+    caps, d_cap = capitulos_para_o_arquivo(film, dubs, ferr)
+    if caps:
+        meta = os.path.join(tmp, "capitulos_do_album.txt")
+        with open(meta, "w", encoding="utf-8", newline="\n") as f:
+            f.write(album_mod.ffmetadata_dos_capitulos(caps, fim_do_video(film) or caps[-1][0] + 1.0))
+        entrada_cap = n_entradas
+        n_entradas += 1
+        cmd += ["-f", "ffmetadata", "-i", meta]
+        msg(tr("Capítulos: %d, com os nomes das músicas de %s.") % (len(caps), d_cap.nome))
 
     def mapa(k):
         if k[0] == "dub":
@@ -3985,6 +4247,19 @@ def comando_ffmpeg(film, fontes, saida, teste, ferr, tmp, msg, cancelar=None, or
         codec = k[1].codec if k[0] == "leg" else fx[k[1]].codec
         if codec in LEGENDAS_PARA_SRT:                        # o MKV nao aceita: vira SRT (e texto, nada se perde)
             cmd += ["-c:s:%d" % i, "srt"]
+    # 1.8.2: o MKV nao aceita o LPCM do DVD/Blu-ray como ele esta: vira FLAC, com as mesmas amostras (a entrada e lida
+    # do comeco do arquivo, entao o LPCM de 20/24 bits decodifica com o passo certo)
+    src_dub = {id(f["d"]): (f["src"], f["idx"]) for f in fontes}
+    for i, k in enumerate(itens["audio"]):
+        if k[0] == "dub":
+            src, idx = src_dub.get(id(k[1]), (None, None))
+            info = _sondar_faixa_audio(src, idx, ferr) if src else {"codec": ""}
+        else:
+            info = {"codec": fx[k[1]].codec, "bits": 0}
+            if info["codec"] in CODECS_LPCM_DE_DISCO:
+                info = _sondar_faixa_audio(film.caminho, fx[k[1]].pos, ferr)
+        if info["codec"] in CODECS_LPCM_DE_DISCO:
+            cmd += args_flac_do_lpcm(info, "-c:a:%d" % i)
     pa, pl = padroes_efetivos(itens, org)
     # IDIOMA: o das faixas adicionadas e sempre escrito (normalizado); o das faixas do filme, quando foi corrigido
     # (Organizacao.idiomas). Uma faixa do filme sem correcao leva o idioma que ja tem (copiado junto com ela).
@@ -4010,10 +4285,48 @@ def comando_ffmpeg(film, fontes, saida, teste, ferr, tmp, msg, cancelar=None, or
         for i, k in enumerate(itens["video"]):
             if k[0] == "filme" and not fx[k[1]].capa():
                 cmd += ["-aspect:v:%d" % i, proporcao]
+    if entrada_cap is not None:
+        cmd += ["-map_chapters", str(entrada_cap)]
     if teste:
         cmd += ["-t", "300"]
     cmd.append(saida)
     return cmd
+
+
+def tem_capitulos(caminho, ferr):
+    """1.8: o arquivo tem capitulos? (ffprobe -show_chapters)"""
+    try:
+        p = subprocess.run([ferr.ffprobe, "-v", "error", "-show_chapters", "-of", "json", caminho], capture_output=True,
+                           timeout=60, creationflags=CRIAR_SEM_JANELA)
+        return bool(json.loads(p.stdout.decode("utf-8", "replace") or "{}").get("chapters"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def album_da_faixa(d):
+    """1.8: o EternalDub_album.Album de uma musica que e um album montado (ou None)."""
+    return album_mod.Album.de_dict(d.album) if getattr(d, "album", None) else None
+
+
+def musicas_no_video(d):
+    """1.8: onde cada musica do album `d` esta no video (EternalDub_album.no_video) pela sincronia atual."""
+    a = album_da_faixa(d)
+    if a is None:
+        return []
+    return album_mod.no_video(a, pedacos_efetivos(d), d.atempo)
+
+
+def capitulos_para_o_arquivo(film, dubs, ferr):
+    """
+    1.8: ([(inicio_s, titulo)], musica) dos capitulos do arquivo final: os da primeira musica que e um album, se o
+    filme nao tem capitulos proprios. ([], None) quando nao ha o que fazer.
+    """
+    d = next((x for x in dubs if getattr(x, "album", None) and x.eh_musica()), None)
+    if d is None or tem_capitulos(film.caminho, ferr):
+        return [], None
+    a = album_da_faixa(d)
+    caps = album_mod.capitulos(a, pedacos_efetivos(d), d.atempo, fim_do_video(film), tr("Abertura"))
+    return caps, d
 
 
 def montar(film, dubs, saida, teste, ferr, msg, prog, cancelar=None, org=None, legendas=(), manter=None,
@@ -4123,7 +4436,32 @@ def verificar_integridade(film, arquivo_final, ferr, msg, prog, cancelar=None, m
                  lambda f: prog(50 + int(f * 50)), cancelar)
     prog(100)
     no_final = {(f.tipo, h) for f, h in zip(fluxos, h2)}
-    return [(nome, i < len(h1) and (f.tipo, h1[i]) in no_final) for i, (nome, f) in enumerate(zip(nomes, mantidas))]
+    res = [(nome, i < len(h1) and (f.tipo, h1[i]) in no_final) for i, (nome, f) in enumerate(zip(nomes, mantidas))]
+    # 1.8.2: o LPCM de DVD/Blu-ray do filme vai em FLAC (o MKV nao o aceita como esta): os pacotes mudam, mas as
+    # amostras tem de ser as mesmas. Confere pelo MD5 das amostras decodificadas.
+    flacs = [f for f in fluxos if f.tipo == "audio" and f.codec == "flac"]
+    for j, f in enumerate(mantidas):
+        if f.tipo == "audio" and f.codec in CODECS_LPCM_DE_DISCO and not res[j][1] and flacs:
+            h_f = _hash_amostras(film.caminho, "0:%d" % f.idx, ferr, cancelar)
+            res[j] = (res[j][0], any(_hash_amostras(arquivo_final, "0:%d" % g.idx, ferr, cancelar) == h_f
+                                     for g in flacs))
+    return res
+
+
+def _hash_amostras(caminho, mapa, ferr, cancelar=None):
+    """MD5 das amostras decodificadas da faixa (em 32 bits: 16 e 24 bits comparam igual), lida do comeco."""
+    fd, saida = tempfile.mkstemp(prefix="eternaldub_amostras_", suffix=".md5")
+    os.close(fd)
+    try:
+        _rodar([ferr.ffmpeg, "-v", "error", "-nostdin", "-y", "-i", caminho, "-map", mapa, "-c:a", "pcm_s32le",
+                "-f", "md5", saida], cancelar=cancelar)
+        with open(saida, "r", encoding="ascii", errors="replace") as f:
+            return f.read().strip()
+    finally:
+        try:
+            os.remove(saida)
+        except OSError:
+            pass
 
 
 def _ler_janela_varias(caminho, posicoes, inicio, duracao, ferr, cancelar=None, limite_s=60.0):
@@ -4253,7 +4591,7 @@ def conferir_dublagens(saida, posicoes, ref_saida, nomes, ferr, teste=False, can
         except Cancelado:
             raise
         except Exception as e:
-            msg(tr("   não consegui ler este trecho (%s); pulando") % str(e).strip().splitlines()[-1][:120])
+            msg(tr("   não consegui ler este trecho (%s); pulando") % resumo_erro(e, 120))
             prog(int(100 * (k + 1) / len(pontos)))
             continue
         if time.monotonic() - t0 > 20:

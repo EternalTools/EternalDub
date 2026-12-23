@@ -43,7 +43,7 @@ import numpy as np
 
 from EternalDub_i18n import tr
 
-VERSAO_LEGENDAS = "1.7.0"
+VERSAO_LEGENDAS = "1.8.2"
 
 CODECS_TEXTO = ("subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text", "microdvd", "subviewer", "jacosub",
                 "sami", "realtext", "mpl2", "pjs", "vplayer", "stl", "eia_608")

@@ -4,7 +4,7 @@ chcp 65001 >nul
 title EternalDub
 cd /d "%~dp0"
 
-for %%F in (EternalDub_gui.py EternalDub_core.py EternalDub_emendas.py EternalDub_audio.py EternalDub_musica.py EternalDub_alinhamento.py EternalDub_master.py EternalDub_fluxo.py EternalDub_camadas.py EternalDub_mpls.py EternalDub_video.py EternalDub_legendas.py EternalDub_i18n.py detectar_atraso.py EternalRemux_bd.py EternalRemux_udf.py EternalRemux_core.py idiomas\en.json) do if not exist "%%F" (
+for %%F in (EternalDub_gui.py EternalDub_core.py EternalDub_emendas.py EternalDub_audio.py EternalDub_musica.py EternalDub_alinhamento.py EternalDub_master.py EternalDub_fluxo.py EternalDub_camadas.py EternalDub_mpls.py EternalDub_video.py EternalDub_legendas.py EternalDub_album.py EternalDub_i18n.py detectar_atraso.py EternalRemux_bd.py EternalRemux_udf.py EternalRemux_core.py idiomas\en.json) do if not exist "%%F" (
   echo.
   echo  Falta o arquivo / Missing file: %%F
   echo  %~dp0

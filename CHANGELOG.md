@@ -1,5 +1,98 @@
 # Novidades / Changelog
 
+## 1.8.2
+
+**Português**
+
+Som LPCM de DVD e Blu-ray (prevenção, achada no EternalQuality com o DVD a-ha 2010).
+
+- **O erro.** Uma dublagem tirada de um VOB com som LPCM (`pcm_dvd`), ou de um .m2ts com `pcm_bluray`, ou um filme num VOB com LPCM, parava a geração em "No wav codec tag found for codec pcm_dvd": o MKV não guarda esse formato como ele vem do disco. (A exportação só do áudio já tratava isso desde a 1.6.8.)
+- **A correção.** A faixa vai em FLAC com **as mesmas amostras** (16 bits fica 16; 20/24 bits fica 24), lida do começo do arquivo: o LPCM de 20/24 bits só é decodificado certo a partir do início do fluxo. No atraso negativo (o começo da dublagem cortado), a faixa inteira vira FLAC primeiro, com os horários seguidos a partir da 1ª amostra, e depois vai o corte de sempre. Conferido amostra a amostra contra a mesma dublagem em FLAC comum: idêntica e no mesmo lugar, com atraso 0, +250 ms, −300 ms e −1234 ms.
+- A conferência de integridade reconhece a faixa LPCM do filme que virou FLAC pelas amostras (os pacotes mudam; as amostras não).
+- Testes: `tests/test_lpcm.py` (16 bits, 24 bits mono, filme num VOB com LPCM).
+
+**English**
+
+DVD/Blu-ray LPCM audio (prevention).
+
+- A dub taken from a VOB with LPCM (`pcm_dvd`), a .m2ts with `pcm_bluray`, or a film in a VOB with LPCM stopped the generation with "No wav codec tag found for codec pcm_dvd". The track now goes in as FLAC with the very same samples (16 → 16, 20/24 → 24 bits), read from the start of the file; with a negative delay the whole track becomes FLAC first (continuous timestamps from the first sample), then the usual cut. Checked sample by sample against the same dub as plain FLAC: identical, same position. The integrity check recognizes the film's LPCM track by its samples.
+
+## 1.8.1
+
+**Português**
+
+Correção para vídeos longos (um show de 1h30).
+
+- **Interface com texto mínimo (22/12/2026):** rótulos de 1 ou 2 palavras; explicações, codecs e regras aparecem ao parar o mouse (e no leitor de tela). Nada mudou no funcionamento.
+- **O erro.** Depois de gerar o arquivo de um show de 96 min, a conferência final (a busca, quadro a quadro, de trechos curtos do vídeo com a música deslocada) filtrava o som do vídeo inteiro numa FFT só: 46 milhões de amostras, e um comprimento com um fator primo grande (112543), que pedia alguns GB de memória de uma vez. No Windows veio um `MemoryError`, e a mensagem dele, que é vazia, quebrava o tratamento do erro (`IndexError: list index out of range`): a tarefa inteira aparecia como "Falhou", embora o MKV já estivesse pronto e conferido.
+- **A correção.** O filtro passa a trabalhar em blocos de 131 s com 1 s de sobra de cada lado: o resultado é o mesmo (diferença de 3×10⁻⁸ no meio; nas pontas do áudio, zeros em vez da volta circular da FFT inteira). Num álbum, o vídeo e o álbum são filtrados uma vez só, não uma vez por velocidade. E cada trecho é comparado numa janela em volta dele, não em vetores do tamanho do vídeo. No show do Michael Jackson (96 min, 13 velocidades), a busca leva 38 s; nenhum trecho deslocado.
+- Um erro sem texto (como o `MemoryError`) agora aparece no Registro pelo nome, e a conferência continua.
+- Testes: 373 (eram 371): `tests/test_album.py` ganhou a filtragem em blocos e o erro sem texto.
+
+**English**
+
+Fix for long videos (a 1.5-hour show).
+
+- **Minimal-text interface (Dec 22, 2026):** one- or two-word labels; explanations, codecs and rules show on hover (and in screen readers). Behavior is unchanged.
+- **The error.** After generating the file of a 96-min show, the final check (the frame-by-frame search for short stretches of the video with the music shifted) filtered the whole video's sound in a single FFT: 46 million samples, at a length with a large prime factor (112543), which asked for a few GB of memory at once. On Windows a `MemoryError` came, and its message, which is empty, broke the error handling (`IndexError: list index out of range`): the whole task showed as "Failed", although the MKV was already finished and checked.
+- **The fix.** The filter now works in 131 s blocks with 1 s of margin on each side: the result is the same (3×10⁻⁸ difference in the middle; at the audio's ends, zeros instead of the whole FFT's circular wrap). In an album, the video and the album are filtered only once, not once per speed. And each stretch is compared in a window around it, not in arrays the size of the video. On the Michael Jackson show (96 min, 13 speeds), the search takes 38 s; no shifted stretch.
+- An error without text (like `MemoryError`) now shows in the Log by its name, and the check goes on.
+- Tests: 373 (were 371): `tests/test_album.py` gained the block filtering and the error without text.
+
+## 1.8.0
+
+**Português**
+
+Álbuns inteiros: o áudio de um show em várias faixas (um ou mais discos) sincronizado com o vídeo do show.
+
+- **Adicionar álbum.** **Dublagens ▸ Adicionar álbum (pasta)...** (Ctrl+Shift+L), ou arrastar a pasta para a janela com o vídeo aberto. Uma pasta com as faixas (FLAC, WAV...), com os discos em subpastas (`CD1`, `CD2`, `Disc 2`...) ou tudo junto. A ordem vem do `.cue` de cada disco, se houver (também a imagem do disco inteiro com `.cue`), senão do número no nome (ordem natural: 2 antes de 10); o nome de cada música vem do `.cue`, da etiqueta "title" ou do nome do arquivo. Uma janela mostra a lista para conferir.
+- **Sem perdas.** As faixas são juntadas num FLAC só, amostra por amostra (16 bits viram 24 só se houver faixas de 24 bits, sem mudar nenhum valor), com o MD5 de cada faixa conferido na leitura e o FLAC gravado conferido de volta. Ele fica em `~/.eternaldub/albuns` (cerca do tamanho do álbum; o mesmo álbum não é juntado de novo). Faixas com taxa ou canais diferentes não são juntadas (seria preciso reamostrar).
+- **Cada música achada no vídeo, em qualquer ordem.** O show raramente segue a ordem do disco. Cada faixa é procurada no vídeo inteiro (pelas características, várias velocidades) e alinhada ali com o mesmo alinhamento dos videoclipes (±30 s em volta), com **a velocidade dela**: um disco ao vivo montado de fontes diferentes pode ter faixas em velocidades diferentes. Faixas seguidas no álbum e no vídeo viram um pedaço só (sem emenda). Como show (ao vivo: *Sim*), cada pedaço passa pela prova da forma de onda **antes** de ser juntado, e um pedaço falso que se sobrepõe a um verdadeiro cede. O resto (abertura, conversa, músicas que não estão no álbum) fica com o som do vídeo, como nos shows da 1.7.
+- **O resultado.** A janela do show lista as músicas na ordem do vídeo: onde cada uma está, se inteira ou quanto dela, e as que não estão no vídeo; e quais vieram em outra velocidade.
+- **Capítulos com o nome das músicas.** Se o vídeo não tem capítulos, o MKV gerado ganha um capítulo por música (mais **Abertura**, se a primeira música começa depois de 5 s).
+- **Velocidade por pedaço** em todo o programa: a prévia (F8), a montagem (cada pedaço exato por cópia, ou reamostrado como fita pelo sinc de 256 coeficientes, só ele), a onda, a aba Emendas (mover, criar e tirar emendas mantém a velocidade de cada trecho), a prova do show, a busca de trechos curtos deslocados (por grupo de velocidade) e a conferência. Um álbum com faixas em velocidades diferentes é montado na memória (até 4 h e 3 GB).
+- **Exemplo real** (Michael Jackson, Yokohama 1987, 2 CDs com 16 faixas; vídeo de 96 min): a ordem do show não é a do disco (*Things I Do For You* e *Off The Wall* vêm antes de *Human Nature*, *She's Out Of My Life* depois de *Heartbreak Hotel*); as 16 músicas foram achadas; três faixas do CD1 vieram de uma fonte 0,05% mais lenta (x1,00047 a x1,00053) e as do CD2, 13 ppm mais rápidas; um pedaço falso (o fim de *Shake Your Body* em cima de *Billie Jean*) foi recusado; 5242 de 5324 janelas provadas. No arquivo montado, a cada 20 s, o atraso medido contra o som do vídeo ficou entre −3,0 e +3,4 ms (mediana 0,4 ms; 261 de 268 pontos dentro de 2 ms). Junção do álbum ~1 min; alinhamento ~5 min; montagem ~15 min.
+- Autoteste do `.exe` com o passo `album`. Projeto versão 13 (abre os anteriores). Testes: 371 (eram 355): `tests/test_album.py` (ordem e nomes, `.cue`, formatos, junção sem perdas e conferida, um show sintético com as faixas fora de ordem e uma em outra velocidade, capítulos no MKV, a aba Emendas e a janela).
+
+**English**
+
+Whole albums: a show's audio in several tracks (one or more discs) synced to the show's video.
+
+- **Add album.** **Dubs ▸ Add album (folder)...** (Ctrl+Shift+L), or drag the folder onto the window with the video open. A folder with the tracks (FLAC, WAV...), with the discs in subfolders (`CD1`, `CD2`, `Disc 2`...) or all together. The order comes from each disc's `.cue`, if there is one (also a whole-disc image with a `.cue`), otherwise from the number in the name (natural order: 2 before 10); each song's name comes from the `.cue`, the "title" tag or the file name. A window shows the list to check.
+- **Lossless.** The tracks are joined into a single FLAC, sample by sample (16 bits become 24 only if there are 24-bit tracks, without changing any value), with each track's MD5 checked when read and the written FLAC checked back. It is kept in `~/.eternaldub/albuns` (about the album's size; the same album is not joined again). Tracks with a different rate or channels are not joined (that would need resampling).
+- **Each song found in the video, in any order.** A show rarely follows the disc's order. Each track is searched for in the whole video (by features, several speeds) and aligned there with the same alignment as music videos (±30 s around it), at **its own speed**: a live album assembled from different sources can have tracks at different speeds. Tracks that follow each other in the album and in the video become a single piece (no splice). As a show (live: *Yes*), each piece goes through the waveform proof **before** being joined, and a false piece overlapping a true one gives way. The rest (opening, talk, songs not on the album) keeps the video's sound, as with 1.7 shows.
+- **The result.** The show window lists the songs in the video's order: where each one is, whether whole or how much of it, and those not in the video; and which came at another speed.
+- **Chapters with the song names.** If the video has no chapters, the generated MKV gets one chapter per song (plus **Opening**, if the first song starts after 5 s).
+- **Per-piece speed** throughout the program: the preview (F8), the assembly (each exact piece by copy, or resampled like a tape by the 256-tap sinc, only that one), the waveform, the Splices tab (moving, creating and removing splices keeps each stretch's speed), the show proof, the search for short shifted stretches (per speed group) and the check. An album with tracks at different speeds is assembled in memory (up to 4 h and 3 GB).
+- **Real example** (Michael Jackson, Yokohama 1987, 2 CDs with 16 tracks; a 96-min video): the show's order isn't the disc's (*Things I Do For You* and *Off The Wall* come before *Human Nature*, *She's Out Of My Life* after *Heartbreak Hotel*); all 16 songs were found; three CD1 tracks came from a source 0.05% slower (x1.00047 to x1.00053) and the CD2 ones, 13 ppm faster; a false piece (the end of *Shake Your Body* over *Billie Jean*) was refused; 5242 of 5324 windows proven. In the assembled file, every 20 s, the delay measured against the video's sound stayed between −3.0 and +3.4 ms (median 0.4 ms; 261 of 268 points within 2 ms). Album joining ~1 min; alignment ~5 min; assembly ~15 min.
+- `.exe` self-test with the `album` step. Project version 13 (opens the earlier ones). Tests: 371 (were 355): `tests/test_album.py` (order and names, `.cue`, formats, lossless checked joining, a synthetic show with the tracks out of order and one at another speed, chapters in the MKV, the Splices tab and the window).
+
+## 1.7.1
+
+**Português**
+
+O tom certo nas dublagens com velocidade diferente, e o mesmo tratamento em todos os episódios.
+
+- **O problema.** No He-Man, o DVD brasileiro veio de uma cópia PAL e toca 4,27% mais rápido que o Blu-ray, em todos os episódios. Mas o EternalDub tratava cada episódio por um caminho: no E01, que também tem cortes, a sincronia trecho por trecho corrigia a velocidade em silêncio **mantendo o tom do DVD**; no E02, sem cortes, ele perguntava, e "como fita" **baixava o tom**. Dois episódios do mesmo DVD saíam com as vozes em tons diferentes. E a pergunta dizia "o atraso muda 0,08 s por hora", que era só o resto depois da correção, não a diferença de verdade.
+- **O tom é medido.** A dublagem traz a mesma trilha do filme (música e efeitos). O EternalDub compara o espectro dos dois em 12 momentos espalhados (6 s cada, nos trechos em que a dublagem foi achada, com o atraso de cada trecho) e mede quantos cents a trilha da dublagem está acima ou abaixo da do filme. Se ela está deslocada **o mesmo tanto que a velocidade** (a cópia acelerou e o tom subiu junto, como numa fita), o recomendado é **corrigir como fita**, que devolve as vozes ao tom em que foram gravadas. Se está **no mesmo tom** (quem fez a cópia já corrigiu o tom), é **mantendo o tom**. Sem certeza (a trilha não bate o bastante), ele pergunta, como antes. Abaixo de 10 cents (23,976 × 24 qps: 1,7 cents) ninguém ouve a diferença, e vai como fita, que não cria artefatos.
+- **He-Man E01 (DVD × Blu-ray):** a trilha do DVD está **72 cents acima** da do Blu-ray nos 12 trechos (a velocidade explica 72,4): a cópia PAL subiu o tom junto. Ou seja, o tom certo das vozes é o que a correção como fita devolve, e o E01 da 1.7.0 tinha saído com as vozes 72 cents agudas demais. Medido em 5 s.
+- **O mesmo nos dois caminhos.** Com velocidade e cortes juntos, a janela dos cortes agora diz a velocidade e como ela vai ser corrigida, e a sincronia trecho por trecho usa o jeito medido (antes, sempre mantendo o tom, sem dizer). Na janela da velocidade, o botão recomendado vem da medida, com a explicação.
+- **Correção:** com cortes e velocidade diferente, **Usar um atraso só** voltava a velocidade ao normal (a dublagem ia saindo de sincronia ao longo do filme); agora a velocidade continua corrigida.
+- **Correção:** a janela da velocidade diz a diferença de verdade ("dublagem 4,27% mais rápida que o filme (fonte PAL 25 fps vs 23,976 fps)") em vez de "o atraso muda 0,08 s por hora".
+- Autoteste do `.exe` com o passo `tom`. Testes: 355 (eram 347): `tests/test_tom.py` (cópia acelerada como fita, cópia com o tom corrigido, trilha sem nada em comum, diferença inaudível, as janelas da medida, e a janela do programa nos dois caminhos).
+
+**English**
+
+The right pitch for dubs at a different speed, and the same treatment in every episode.
+
+- **The problem.** In He-Man, the Brazilian DVD came from a PAL copy and plays 4.27% faster than the Blu-ray, in every episode. But EternalDub handled each episode through a different path: in E01, which also has cuts, the stretch-by-stretch sync silently corrected the speed **keeping the DVD's pitch**; in E02, without cuts, it asked, and "like a tape" **lowered the pitch**. Two episodes from the same DVD came out with the voices at different pitches. And the question said "the delay changes 0.08 s per hour", which was only the remainder after the correction, not the real difference.
+- **The pitch is measured.** The dub carries the same soundtrack as the movie (music and effects). EternalDub compares the spectrum of both at 12 moments spread out (6 s each, in the stretches where the dub was found, with each stretch's delay) and measures how many cents the dub's soundtrack is above or below the movie's. If it is shifted **by the same amount as the speed** (the copy was sped up and the pitch went up with it, like a tape), the recommendation is **correct like a tape**, which brings the voices back to the pitch they were recorded at. If it is **at the same pitch** (whoever made the copy already corrected it), it is **keeping the pitch**. Without certainty (the soundtrack doesn't match enough), it asks, as before. Below 10 cents (23.976 × 24 fps: 1.7 cents) nobody hears the difference, and it goes like a tape, which adds no artifacts.
+- **He-Man E01 (DVD × Blu-ray):** the DVD's soundtrack is **72 cents above** the Blu-ray's in all 12 stretches (the speed explains 72.4): the PAL copy raised the pitch along with it. So the voices' right pitch is the one the tape correction restores, and 1.7.0's E01 had come out with the voices 72 cents too high. Measured in 5 s.
+- **The same in both paths.** With speed and cuts together, the cuts window now states the speed and how it will be corrected, and the stretch-by-stretch sync uses the measured method (before, always keeping the pitch, without saying so). In the speed window, the recommended button comes from the measurement, with the explanation.
+- **Fix:** with cuts and a different speed, **Use a single delay** reset the speed to normal (the dub drifted out of sync along the movie); now the speed stays corrected.
+- **Fix:** the speed window states the real difference ("dub 4.27% faster than the movie (PAL 25 fps source vs 23.976 fps)") instead of "the delay changes 0.08 s per hour".
+- `.exe` self-test with the `tom` step. Tests: 355 (were 347): `tests/test_tom.py` (copy sped up like a tape, copy with corrected pitch, a soundtrack with nothing in common, an inaudible difference, the measurement windows, and the program's window in both paths).
+
 ## 1.7.0
 
 **Português**

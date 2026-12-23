@@ -55,7 +55,7 @@ except ImportError:                      # o detector tambem funciona sozinho, e
     rot_conf = rot_metodo = tr
     _definir_idioma = _idioma_sistema = _idiomas_disponiveis = None
 
-VERSAO_DETECTOR = "1.7.0"    # tem de ser igual a do EternalDub_core.py
+VERSAO_DETECTOR = "1.8.2"    # tem de ser igual a do EternalDub_core.py
 
 # ----------------------------------------------------------------- configuracao
 SR_AUDIO = 8000            # taxa de amostragem usada na analise de audio

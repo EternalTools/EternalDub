@@ -27,7 +27,7 @@ import EternalDub_core as core
 import EternalDub_musica as musica
 from EternalDub_i18n import tr
 
-VERSAO_AUDIO = "1.7.0"
+VERSAO_AUDIO = "1.8.2"
 
 SR_PREVIA = 48000        # taxa da previa (mono, float32 -> 16 bits ao tocar)
 PRE_ROLL = 0.3           # s lidos antes do ponto de partida (o filtro de velocidade aquece; a busca perde um quadro)
@@ -247,7 +247,8 @@ class Previa:
         dec = None
         curva = core.curva_fita(d)
         try:
-            if d.eh_musica() and core.master.cabe_na_memoria(d.arquivo, d.faixa, self.ferr, core.duracao_da_faixa(d)):
+            if d.eh_musica() and core.master.cabe_na_memoria(d.arquivo, d.faixa, self.ferr, core.duracao_da_faixa(d),
+                                                             album=bool(getattr(d, "album", None))):
                 # 1.6: a musica vem inteira da memoria, pelo MESMO TocadorMusica do arquivo final (pedacos, cortes
                 # para frente e para tras, velocidade e curva da fita). A primeira vez le a musica (1 a 2 s);
                 # depois ela fica guardada e ouvir de novo e instantaneo.

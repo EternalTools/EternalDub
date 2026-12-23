@@ -244,13 +244,13 @@ class TestJanela(unittest.TestCase):
         dlg.rb_vivo.setChecked(True)
         self.assertTrue(ok.isEnabled())
         self.assertFalse(dlg.chk_preservar.isHidden())
-        self.assertEqual(dlg.lbl_pontas.text(), "Começo e fim do show:")
-        self.assertIn("show", dlg.pontas.itemText(0))
+        self.assertEqual(dlg.lbl_pontas.accessibleName(), "Começo e fim do show:")
+        self.assertIn("show", dlg.pontas.itemData(0, gui.Qt.ItemDataRole.ToolTipRole))
         e = dlg.escolha()
         self.assertEqual((e["fluxo"], e["ao_vivo"], e["preservar"]), (fluxo.MUSICA, True, True))
         dlg.rb_clipe.setChecked(True)
         self.assertTrue(dlg.chk_preservar.isHidden())
-        self.assertIn("clipe", dlg.pontas.itemText(0))
+        self.assertIn("clipe", dlg.pontas.itemData(0, gui.Qt.ItemDataRole.ToolTipRole))
         self.assertFalse(dlg.escolha()["ao_vivo"])
         dlg.done(0)
 
@@ -272,14 +272,14 @@ class TestJanela(unittest.TestCase):
             d = j.dubs[0]
             self.assertTrue(d.ao_vivo and d.preservar_original)
             j._refresh_tabela(0)
-            self.assertEqual(j.editor.title(), "Show selecionado")
-            self.assertEqual(j.b_camadas.text(), "Falas do vídeo...")
+            self.assertEqual(j.editor.accessibleName(), "Show selecionado")
+            self.assertEqual(j.b_camadas.accessibleName(), "Falas do vídeo...")
             self.assertEqual(j.cmb_tipo.currentData(), fluxo.SHOW)
             self.assertFalse(j.caixa_preservar.isHidden())
             self.assertEqual(j.lbl_preservar_tit.text(), "Vídeo")
-            self.assertIn("show", j.chk_preservar.text())
+            self.assertIn("show", j.chk_preservar.accessibleName())
             self.assertTrue(j.b_leg_trechos.isHidden())
-            self.assertNotIn("clipe", j.b_mapa.text())
+            self.assertNotIn("clipe", j.b_mapa.accessibleName())
             # o resultado da deteccao (o mesmo que a tarefa entregaria)
             r = core.detectar(self.video, 0, self.show, 0, fluxo_da_faixa=fluxo.MUSICA, ao_vivo=True)
             j._confirmar = lambda *_a: True
@@ -293,12 +293,12 @@ class TestJanela(unittest.TestCase):
                 self.assertTrue(self._esperar(lambda: not j._ocupado() and not j._fila), "a medicao nao terminou")
             finally:
                 gui.QMessageBox.exec = orig
-            self.assertIn("O som do vídeo entra em 2 trecho(s)", j.lbl_preservar.text())
+            self.assertIn("O som do vídeo entra em 2 trecho(s)", j.lbl_preservar.toolTip())
             # trocar para videoclipe: a sincronia sai e os textos voltam a falar de clipe
             j.cmb_tipo.setCurrentIndex(j.cmb_tipo.findData(fluxo.MUSICA))
             self.assertFalse(d.ao_vivo)
             self.assertEqual(fluxo.estado(d), fluxo.IMPORTADA)
-            self.assertEqual(j.b_camadas.text(), "Falas do clipe...")
+            self.assertEqual(j.b_camadas.accessibleName(), "Falas do clipe...")
             self.assertTrue(j.caixa_preservar.isHidden())
         finally:
             j._fila.clear()

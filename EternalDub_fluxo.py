@@ -30,7 +30,7 @@ Nada aqui depende da interface grafica, do FFmpeg nem do numpy.
 """
 from EternalDub_i18n import tr
 
-VERSAO_FLUXO = "1.7.0"
+VERSAO_FLUXO = "1.8.2"
 
 DUBLAGEM = "dublagem"
 MUSICA = "musica"

@@ -626,11 +626,11 @@ class TestJanelaMusica(unittest.TestCase):
         self.assertEqual((d.idioma, d.pontas_modo), ("por", "sempre"))
         self.assertEqual(d.nome, "Banda Teste - Canção Teste")
         self.assertEqual(d.modo_velocidade, "fita")
-        self.assertEqual(j.editor.title(), "Música selecionada")
+        self.assertEqual(j.editor.accessibleName(), "Música selecionada")
         self.assertEqual(j.cmb_tipo.currentData(), "musica")
         self.assertEqual(j.cmb_pontas.currentData(), "sempre")
         self.assertFalse(j.caixa_pontas.isHidden())
-        self.assertEqual(j.b_padrao_saida.text(), "Aplicar o padrão de videoclipe")
+        self.assertEqual(j.b_padrao_saida.accessibleName(), "Aplicar o padrão de videoclipe")
         audio_saida = [k for k in core.itens_saida(j.film, j.dubs, j.legendas, j._organizacao())["audio"]]
         self.assertEqual(audio_saida, [("dub", d), ("filme", 1)])                    # a musica primeiro, padrao
         self.assertEqual(j._efetivo()[1], ("dub", d))
@@ -639,7 +639,7 @@ class TestJanelaMusica(unittest.TestCase):
         self.assertEqual(self.erros, [])
         self.assertLess(abs(d.atraso_ms - 1500), 3)
         self.assertIsNotNone(d.fade_saida)                    # as pontas foram medidas sozinhas
-        self.assertIn("fim:", j.lbl_pontas.text())
+        self.assertIn("fim:", j.lbl_pontas.toolTip())
         sugestao = []
         saida = os.path.join(self.pasta, "final.mkv")
         original = QFileDialog.getSaveFileName
@@ -675,7 +675,7 @@ class TestJanelaMusica(unittest.TestCase):
         self.assertFalse(d.eh_musica())                       # respondeu Sim
         self.assertEqual((d.atraso_ms, d.atempo, d.fade_saida, d.pontas_sinc, d.modo_velocidade),
                          (0, 1.0, None, "", "tempo"))
-        self.assertEqual(j.editor.title(), "Dublagem selecionada")
+        self.assertEqual(j.editor.accessibleName(), "Dublagem selecionada")
         self.assertTrue(j.caixa_pontas.isHidden())
 
     def test_preservar_a_master_avisa_do_fade_ignorado(self):
@@ -687,7 +687,7 @@ class TestJanelaMusica(unittest.TestCase):
         self.assertTrue(self.esperar(lambda: not j._ocupado() and d.pontas_sinc), "a deteccao nao terminou")
         self.assertEqual(self.erros, [])
         self.assertIsNone(d.fade_saida)
-        self.assertIn("master cabe inteira", j.lbl_pontas.text())
+        self.assertIn("master cabe inteira", j.lbl_pontas.toolTip())
         self.assertIn("o clipe faz um fade no fim", j.txt_log.toPlainText())
         # a master vai tocar 1,5 s a mais que o fade do clipe: menos de 2 s, nao precisa de aviso em janela
         self.assertFalse(any("vai tocar INTEIRA" in a for a in self.avisos), self.avisos)
@@ -700,7 +700,7 @@ class TestJanelaMusica(unittest.TestCase):
         j.cmb_pontas.setCurrentIndex(j.cmb_pontas.findData("sempre"))
         self.assertTrue(self.esperar(lambda: not j._ocupado() and d.fade_saida is not None), "nao mediu de novo")
         self.assertEqual(d.pontas_modo, "sempre")
-        self.assertIn("fim:", j.lbl_pontas.text())
+        self.assertIn("fim:", j.lbl_pontas.toolTip())
 
     def test_projeto_guarda_a_musica(self):
         j = self.j
