@@ -10,6 +10,18 @@
 
 🇺🇸 **[Read in English](README.md)**
 
+<!-- imagens -->
+<p align="center">
+  <img src="docs/demo.gif" alt="O EternalDub acha o atraso de uma narração em português e a junta ao filme" width="760">
+</p>
+
+<p align="center">
+  <a href="docs/sincronizado.png"><img src="docs/sincronizado.png" alt="Atraso encontrado: −1845 ms" title="Atraso encontrado: −1845 ms" width="760"></a>
+</p>
+
+<sub>Nas imagens: <i>Viagem à Lua</i> (Georges Méliès, 1902), música brasileira gravada entre 1902 e 1914 (Internet Archive) e narrações do LibriVox, tudo em domínio público.</sub>
+<!-- /imagens -->
+
 ---
 
 ## Por que este projeto existe?

@@ -10,6 +10,18 @@
 
 🇧🇷 **[Leia em português](README.pt-BR.md)**
 
+<!-- imagens -->
+<p align="center">
+  <img src="docs/en/demo.gif" alt="EternalDub finds the delay of a Portuguese narration and adds it to the movie" width="760">
+</p>
+
+<p align="center">
+  <a href="docs/en/sincronizado.png"><img src="docs/en/sincronizado.png" alt="Delay found: −1845 ms" title="Delay found: −1845 ms" width="760"></a>
+</p>
+
+<sub>In the pictures: <i>A Trip to the Moon</i> (Georges Méliès, 1902), Brazilian music recorded between 1902 and 1914 (Internet Archive) and LibriVox narrations, all in the public domain.</sub>
+<!-- /imagens -->
+
 ---
 
 ## Why does this project exist?
