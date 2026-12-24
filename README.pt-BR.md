@@ -6,6 +6,8 @@
 
 > Ferramenta open-source para adicionar faixas de áudio dubladas a releases de vídeo de alta qualidade (**BDRemux, WEB-DL, BDRip**) **sem recodificar nada**. O vídeo fica idêntico bit a bit; a dublagem é sincronizada automaticamente.
 
+**⬇️ O jeito mais fácil:** baixe o **[EternalTools-Instalador.exe](https://github.com/EternalTools/EternalTools/releases/latest/download/EternalTools-Instalador.exe)**, abra e clique em **Instalar** no EternalDub. Ele cuida do FFmpeg e das atualizações, e não precisa de Python. Se o Windows avisar, clique em **Mais informações ▸ Executar assim mesmo**. [Conheça o EternalTools](https://github.com/EternalTools/EternalTools).
+
 🇺🇸 **[Read in English](README.md)**
 
 ---
@@ -69,19 +71,23 @@ A dublagem brasileira (e a cultura de dublagem no mundo todo) é um verdadeiro t
 
 ## Instalação
 
-**Opção A: programa independente (sem precisar de Python)**
+**Opção A: pelo EternalTools (o mais fácil)**
+1. Baixe e abra o **[EternalTools-Instalador.exe](https://github.com/EternalTools/EternalTools/releases/latest/download/EternalTools-Instalador.exe)**.
+2. Clique em **Instalar** no EternalDub.
+
+**Opção B: programa independente (sem precisar de Python)**
 1. Na página de **Releases**, baixe o `EternalDub-Windows-pasta.zip` (ou o `EternalDub-Windows-um-arquivo.zip`, um único `.exe` que abre um pouco mais devagar).
 2. Extraia e dê dois cliques em **`EternalDub.exe`**.
 3. Confira se o FFmpeg está disponível (veja Requisitos).
 
 > O programa não tem assinatura digital, então o Windows SmartScreen pode avisar na primeira vez: clique em **Mais informações ▸ Executar assim mesmo**.
 
-**Opção B: baixar o código-fonte (precisa de Python)**
+**Opção C: baixar o código-fonte (precisa de Python)**
 1. Clique em **Code ▸ Download ZIP** nesta página.
 2. Extraia numa pasta nova.
 3. Dê dois cliques em **`Iniciar_EternalDub.bat`**.
 
-**Opção C: git**
+**Opção D: git**
 ```bash
 git clone https://github.com/EternalTools/EternalDub.git
 cd EternalDub

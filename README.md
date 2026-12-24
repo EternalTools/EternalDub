@@ -6,6 +6,8 @@
 
 > Open-source tool to add dubbed audio tracks to high-quality video releases (**BDRemux, WEB-DL, BDRip**) **without re-encoding anything**. The video stays bit-for-bit identical; the dub is synchronized automatically.
 
+**⬇️ The easiest way:** download **[EternalTools-Instalador.exe](https://github.com/EternalTools/EternalTools/releases/latest/download/EternalTools-Instalador.exe)**, open it and click **Install** on EternalDub. It takes care of FFmpeg and updates, with no Python needed. If Windows warns you, click **More info ▸ Run anyway**. [About EternalTools](https://github.com/EternalTools/EternalTools).
+
 🇧🇷 **[Leia em português](README.pt-BR.md)**
 
 ---
@@ -69,19 +71,23 @@ Brazilian dubbing (and dubbing culture worldwide) is a true treasure that deserv
 
 ## Installation
 
-**Option A: standalone program (no Python needed)**
+**Option A: with EternalTools (the easiest)**
+1. Download and open **[EternalTools-Instalador.exe](https://github.com/EternalTools/EternalTools/releases/latest/download/EternalTools-Instalador.exe)**.
+2. Click **Install** on EternalDub.
+
+**Option B: standalone program (no Python needed)**
 1. On the **Releases** page, download `EternalDub-Windows-pasta.zip` (or `EternalDub-Windows-um-arquivo.zip`, a single `.exe` that opens a bit slower).
 2. Extract it and double-click **`EternalDub.exe`**.
 3. Make sure FFmpeg is available (see Requirements).
 
 > The program is not code-signed, so Windows SmartScreen may warn on the first run: click **More info ▸ Run anyway**.
 
-**Option B: download the source (needs Python)**
+**Option C: download the source (needs Python)**
 1. Click **Code ▸ Download ZIP** on this page.
 2. Extract it to a new folder.
 3. Double-click **`Iniciar_EternalDub.bat`**.
 
-**Option C: git**
+**Option D: git**
 ```bash
 git clone https://github.com/EternalTools/EternalDub.git
 cd EternalDub

@@ -1,5 +1,7 @@
 ## 🇧🇷 EternalDub 1.8.2
 
+**⬇️ Jeito mais fácil:** instale pelo [EternalTools](https://github.com/EternalTools/EternalTools/releases/latest), que também cuida do FFmpeg e das atualizações.
+
 Agora dá para sincronizar um **disco ao vivo inteiro** com o vídeo do show de uma vez só, e as dublagens tiradas de DVDs acelerados voltam ao **tom certo de voz**.
 
 Se você está na 1.7.0, esta versão traz também tudo da 1.7.1, da 1.8.0 e da 1.8.1.
@@ -31,14 +33,14 @@ Muitos DVDs PAL tocam cerca de 4% mais rápido que o filme, e as vozes ficam mai
 
 Os textos da tela ficaram mais curtos. Pare o mouse em cima de um item para ver a explicação completa.
 
-### ⬇️ Qual arquivo baixar
+### ⬇️ Ou só esta ferramenta
 
 | Arquivo | O que é |
 |---|---|
 | **`EternalDub-Windows-pasta.zip`** (recomendado) | Extraia a pasta e abra o `EternalDub.exe`. |
 | `EternalDub-Windows-um-arquivo.zip` | O programa num arquivo só. Demora mais para abrir. |
 
-**Precisa do FFmpeg.** Para instalar, abra o Terminal do Windows e rode `winget install Gyan.FFmpeg`. Se preferir, coloque o `ffmpeg.exe` e o `ffprobe.exe` na mesma pasta do `EternalDub.exe`.
+**Assim, precisa do FFmpeg.** Para instalar, abra o Terminal do Windows e rode `winget install Gyan.FFmpeg`. Se preferir, coloque o `ffmpeg.exe` e o `ffprobe.exe` na mesma pasta do `EternalDub.exe`.
 
 Os projetos salvos nas versões anteriores continuam abrindo.
 
@@ -47,6 +49,8 @@ Os projetos salvos nas versões anteriores continuam abrindo.
 ---
 
 ## 🇺🇸 EternalDub 1.8.2
+
+**⬇️ The easiest way:** install it from [EternalTools](https://github.com/EternalTools/EternalTools/releases/latest), which also takes care of FFmpeg and updates.
 
 You can now sync a **whole live album** to the show's video in one go, and dubs taken from sped-up DVDs get their **right voice pitch** back.
 
@@ -79,14 +83,14 @@ Many PAL DVDs play about 4% faster than the movie, which makes the voices higher
 
 On-screen text is shorter. Hover over an item to see the full explanation.
 
-### ⬇️ Which file to download
+### ⬇️ Or just this tool
 
 | File | What it is |
 |---|---|
 | **`EternalDub-Windows-pasta.zip`** (recommended) | Extract the folder and open `EternalDub.exe`. |
 | `EternalDub-Windows-um-arquivo.zip` | The program in a single file. Takes longer to open. |
 
-**FFmpeg is required.** To install it, open Windows Terminal and run `winget install Gyan.FFmpeg`. If you prefer, put `ffmpeg.exe` and `ffprobe.exe` in the same folder as `EternalDub.exe`.
+**This way, FFmpeg is required.** To install it, open Windows Terminal and run `winget install Gyan.FFmpeg`. If you prefer, put `ffmpeg.exe` and `ffprobe.exe` in the same folder as `EternalDub.exe`.
 
 Projects saved in earlier versions still open.
 
