@@ -38,7 +38,7 @@ import numpy as np
 
 from EternalDub_i18n import tr
 
-VERSAO_VIDEO = "1.8.2"
+VERSAO_VIDEO = "1.8.3"
 
 MINIATURA = (12, 16)       # linhas x colunas das miniaturas
 LADO = 64                  # o FFmpeg entrega 64x48 em cinza (depois as tarjas saem e vira 16x12)
@@ -117,17 +117,53 @@ def ler_quadros(ffmpeg, caminho, pos_video, t0, dur, cancelar=None):
     return t0 + np.array(tempos[:n]), q
 
 
-def miniaturas(q):
-    """Quadros (N, 48, 64) -> miniaturas (N, 192) sem as tarjas pretas, com media 0 e norma 1."""
-    x = np.asarray(q, np.float32)
-    if not len(x):
-        return np.zeros((0, MINIATURA[0] * MINIATURA[1]), np.float32)
+def _sem_tarjas(x):
+    """(y0, y1, x0, x1): a regiao dos quadros (N, 48, 64) sem as tarjas pretas (a imagem inteira se nao houver)."""
     m = x.mean(axis=0)
     linhas = np.flatnonzero(m.mean(axis=1) > LIMIAR_TARJA)
     colunas = np.flatnonzero(m.mean(axis=0) > LIMIAR_TARJA)
     H, W = x.shape[1:]
     if len(linhas) >= H // 2 and len(colunas) >= W // 2:
-        x = x[:, linhas[0]:linhas[-1] + 1, colunas[0]:colunas[-1] + 1]
+        return int(linhas[0]), int(linhas[-1]) + 1, int(colunas[0]), int(colunas[-1]) + 1
+    return 0, H, 0, W
+
+
+def aspecto_util(q, dar=None):
+    """
+    1.8.3: a proporcao (largura/altura, como e MOSTRADA) da imagem sem as tarjas. Os quadros chegam todos em 64x48;
+    dar: a proporcao em que o video inteiro e mostrado (16/9, 4/3...; None = 4/3, o tamanho dos quadros lidos).
+    """
+    x = np.asarray(q, np.float32)
+    if not len(x):
+        return None
+    y0, y1, x0, x1 = _sem_tarjas(x)
+    H, W = x.shape[1:]
+    return ((x1 - x0) / float(W)) / ((y1 - y0) / float(H)) * float(dar or W / float(H))
+
+
+def miniaturas(q, dar=None, alvo=None):
+    """
+    Quadros (N, 48, 64) -> miniaturas (N, 192) sem as tarjas pretas, com media 0 e norma 1.
+    1.8.3: alvo (proporcao, ex.: 4/3): a imagem sem tarjas e recortada NO CENTRO ate essa proporcao antes de virar
+    miniatura (mais larga que o alvo: sai dos lados, como num pan&scan centrado; mais alta: sai de cima e de baixo,
+    como num open matte). dar: veja aspecto_util.
+    """
+    x = np.asarray(q, np.float32)
+    if not len(x):
+        return np.zeros((0, MINIATURA[0] * MINIATURA[1]), np.float32)
+    y0, y1, x0, x1 = _sem_tarjas(x)
+    if alvo:
+        H, W = x.shape[1:]
+        asp = ((x1 - x0) / float(W)) / ((y1 - y0) / float(H)) * float(dar or W / float(H))
+        if asp > alvo * 1.01:                               # sobra dos lados
+            nova = max(2, int(round((x1 - x0) * alvo / asp)))
+            x0 += ((x1 - x0) - nova) // 2
+            x1 = x0 + nova
+        elif asp < alvo / 1.01:                             # sobra em cima e embaixo
+            nova = max(2, int(round((y1 - y0) * asp / alvo)))
+            y0 += ((y1 - y0) - nova) // 2
+            y1 = y0 + nova
+    x = x[:, y0:y1, x0:x1]
     n, h, w = x.shape
     yi = np.linspace(0, h, MINIATURA[0] + 1).astype(int)
     xi = np.linspace(0, w, MINIATURA[1] + 1).astype(int)
@@ -181,52 +217,73 @@ def dividir(sA, sB, tau=TAU, max_y=None):
     return b1, b2
 
 
+# 1.8.3: proporcoes diferentes (um LD 4:3 e o Blu-ray 16:9). Sem as tarjas, se as duas imagens diferem mais que isto,
+# a comparacao tenta as duas hipoteses de recorte centrado: PAN&SCAN (o 4:3 e o meio do 16:9: o mais largo perde os
+# lados) e OPEN MATTE (o 4:3 mostra mais em cima e embaixo: o mais alto perde essas faixas). Fica a que prova. Um
+# pan&scan que anda pela cena (o operador seguindo quem fala) so prova onde ele esta perto do centro: o resto fica
+# como o som achou. Resolucao diferente (SD x HD) nao importa: tudo vira miniatura de 16x12.
+DIFERENCA_DE_PROPORCAO = 1.08
+
+
+def hipoteses_de_recorte(asp_filme, asp_dub):
+    """[(nome, alvo)]: sem recorte (proporcoes parecidas) ou as duas hipoteses de recorte centrado."""
+    if not asp_filme or not asp_dub or max(asp_filme, asp_dub) / min(asp_filme, asp_dub) < DIFERENCA_DE_PROPORCAO:
+        return [("igual", None)]
+    return [("pan_scan", min(asp_filme, asp_dub)), ("open_matte", max(asp_filme, asp_dub))]
+
+
 def refinar_emenda(ffmpeg, filme, pos_v_filme, dub, pos_v_dub, atempo, dA, dB, t_emenda, cancelar=None,
-                   janela_s=JANELA_S):
+                   janela_s=JANELA_S, dar_filme=None, dar_dub=None):
     """
     Confere pela imagem a emenda em `t_emenda` (tempo do filme, onde o trecho de antes acaba) entre um trecho com
     atraso dA e o seguinte com atraso dB (s; tempo_filme = tempo_dub_esticado + atraso).
     Devolve None (sem prova) ou {"fim_a", "ini_b" (tempo do filme), "x1", "x2" (dublagem esticada), "prova_a",
-    "prova_b", "y_s"}.
+    "prova_b", "y_s", "recorte"}. dar_filme/dar_dub (1.8.3): a proporcao em que cada video e mostrado; com
+    proporcoes diferentes, veja hipoteses_de_recorte().
     """
     s = t_emenda - dA                                        # ponto da dublagem (esticada) que o som achou
     td, qd = ler_quadros(ffmpeg, dub, pos_v_dub, (s - janela_s) * atempo, 2 * janela_s * atempo, cancelar)
     if len(td) < 10:
         return None
     x = td / atempo                                          # quadros da dublagem no tempo esticado
-    Md = miniaturas(qd)
     margem = 1.0
     largura = x[-1] - x[0] + 2 * margem
     if abs(dB - dA) < largura:                               # as duas janelas do filme se tocam: uma leitura so
         t_ini = min(dA, dB) + x[0] - margem
         tf, qf = ler_quadros(ffmpeg, filme, pos_v_filme, t_ini, largura + abs(dB - dA), cancelar)
-        ta, Ma = tb, Mb = tf, miniaturas(qf)
+        ta, qa = tb, qb = tf, qf
     else:
         ta, qa = ler_quadros(ffmpeg, filme, pos_v_filme, x[0] + dA - margem, largura, cancelar)
         tb, qb = ler_quadros(ffmpeg, filme, pos_v_filme, x[0] + dB - margem, largura, cancelar)
-        Ma, Mb = miniaturas(qa), miniaturas(qb)
     if len(ta) < 10 or len(tb) < 10:
         return None
     passo = float(np.median(np.diff(ta))) if len(ta) > 1 else 0.05
-    sA = semelhanca_perto(ta, Ma, x + dA, Md, 1.5 * passo)
-    sB = semelhanca_perto(tb, Mb, x + dB, Md, 1.5 * passo)
-    i1, i2 = dividir(sA, sB, TAU)
     n = len(x)
-    if i1 == 0 or i2 >= n:                                   # o ponto nao caiu dentro da janela
-        return None
     k = max(3, int(round(SEGUNDOS_PROVA / max(1e-3, float(np.median(np.diff(x)))))))
-    prova_a = float(np.mean(sA[max(0, i1 - k):i1]))
-    prova_b = float(np.mean(sB[i2:i2 + k]))
-    if prova_a < PROVA or prova_b < PROVA:
-        return None
-    x1 = 0.5 * (x[i1 - 1] + x[i1])                           # entre o ultimo quadro de A e o seguinte
-    x2 = 0.5 * (x[i2 - 1] + x[i2]) if i2 > 0 else x[0]
-    return {"fim_a": x1 + dA, "ini_b": x2 + dB, "x1": x1, "x2": x2, "prova_a": prova_a, "prova_b": prova_b,
-            "y_s": x2 - x1}
+    melhor = None
+    for nome, alvo in hipoteses_de_recorte(aspecto_util(qa, dar_filme), aspecto_util(qd, dar_dub)):
+        Md = miniaturas(qd, dar_dub, alvo)
+        Ma, Mb = miniaturas(qa, dar_filme, alvo), miniaturas(qb, dar_filme, alvo)
+        sA = semelhanca_perto(ta, Ma, x + dA, Md, 1.5 * passo)
+        sB = semelhanca_perto(tb, Mb, x + dB, Md, 1.5 * passo)
+        i1, i2 = dividir(sA, sB, TAU)
+        if i1 == 0 or i2 >= n:                               # o ponto nao caiu dentro da janela
+            continue
+        prova_a = float(np.mean(sA[max(0, i1 - k):i1]))
+        prova_b = float(np.mean(sB[i2:i2 + k]))
+        if prova_a < PROVA or prova_b < PROVA:
+            continue
+        if melhor is not None and min(prova_a, prova_b) <= min(melhor["prova_a"], melhor["prova_b"]):
+            continue
+        x1 = 0.5 * (x[i1 - 1] + x[i1])                       # entre o ultimo quadro de A e o seguinte
+        x2 = 0.5 * (x[i2 - 1] + x[i2]) if i2 > 0 else x[0]
+        melhor = {"fim_a": x1 + dA, "ini_b": x2 + dB, "x1": x1, "x2": x2, "prova_a": prova_a, "prova_b": prova_b,
+                  "y_s": x2 - x1, "recorte": nome}
+    return melhor
 
 
 def refinar_pedacos(ffmpeg, filme, dub, pedacos, atempo, cancelar=None, msg=None, prog=None, pos_v_filme=0,
-                    pos_v_dub=0):
+                    pos_v_dub=0, dar_filme=None, dar_dub=None):
     """
     Confere pela imagem as emendas grandes (|mudanca de atraso| >= DELTA_MIN) entre os pedacos
     [[ini_filme, fim_filme, ini_dub], ...] (ini_dub no tempo original da dublagem). Devolve (novos_pedacos,
@@ -252,7 +309,8 @@ def refinar_pedacos(ffmpeg, filme, dub, pedacos, atempo, cancelar=None, msg=None
         A, B = P[k], P[k + 1]
         dA, dB = A[0] - A[2] / at, B[0] - B[2] / at
         try:
-            r = refinar_emenda(ffmpeg, filme, pos_v_filme, dub, pos_v_dub, at, dA, dB, A[1], cancelar)
+            r = refinar_emenda(ffmpeg, filme, pos_v_filme, dub, pos_v_dub, at, dA, dB, A[1], cancelar,
+                               dar_filme=dar_filme, dar_dub=dar_dub)
         except Cancelado:
             raise
         except Exception:                                    # video que o FFmpeg nao le: fica como o som pos
@@ -266,7 +324,8 @@ def refinar_pedacos(ffmpeg, filme, dub, pedacos, atempo, cancelar=None, msg=None
             if A[0] + 0.05 < fim_a and ini_b + 0.05 < B[1] and fim_a >= fim_ant and ini_b <= ini_prox and \
                     fim_a <= ini_b + 1e-6:
                 item.update(ok=True, fim_a=float(fim_a), ini_b=float(ini_b), mudou_s=float(fim_a - A[1]),
-                            prova_a=float(r["prova_a"]), prova_b=float(r["prova_b"]), y_s=float(r["y_s"]))
+                            prova_a=float(r["prova_a"]), prova_b=float(r["prova_b"]), y_s=float(r["y_s"]),
+                            recorte=r.get("recorte", "igual"))
                 A[1] = round(float(fim_a), 4)
                 B[2] = round(float(B[2] + (ini_b - B[0]) * at), 4)
                 B[0] = round(float(ini_b), 4)
@@ -292,5 +351,9 @@ def descrever(rel):
             txt += tr("; a dublagem não tem %.2f s do filme") % buraco
         if r["y_s"] > 0.01:
             txt += tr("; saem %.2f s que só a dublagem tem") % r["y_s"]
+        if r.get("recorte") == "pan_scan":
+            txt += tr(" (proporções diferentes: comparado como pan&scan, o meio da imagem mais larga)")
+        elif r.get("recorte") == "open_matte":
+            txt += tr(" (proporções diferentes: comparado como open matte, sem o alto e o baixo da imagem mais alta)")
         linhas.append(txt)
     return linhas

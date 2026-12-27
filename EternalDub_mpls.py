@@ -44,7 +44,7 @@ except ImportError:                                          # pragma: no cover
     def N_(t):
         return t
 
-VERSAO_MPLS = "1.8.2"
+VERSAO_MPLS = "1.8.3"
 EXT_DISCO = (".iso", ".img", ".mpls")
 MINIMO_S = 30.0                    # playlist mais curta que isto (menu, aviso, vinheta) nao e recomendada
 
@@ -287,19 +287,105 @@ def _faixas(texto):
     return texto
 
 
-def playlists(disco, minimo_s=MINIMO_S):
+class Cancelado(da.Cancelado):
+    """A pessoa cancelou enquanto o disco era lido (e um da.Cancelado: a tarefa da janela o reconhece)."""
+
+
+def _cancelado(cancelar):
+    if cancelar is not None and cancelar.is_set():
+        raise Cancelado()
+
+
+BLOCO_COMPARACAO = 8 << 20          # 8 MB por leitura ao comparar dois .m2ts byte a byte
+
+
+def preparar_canonicos(disco, cancelar=None, msg=None, prog=None):
+    """
+    1.8.3: o mesmo que bd.Disco.canonico() faz na primeira chamada (achar os .m2ts que sao o MESMO arquivo gravado
+    duas vezes no disco, para a analise nao recomendar versoes repetidas), mas com PROGRESSO e CANCELAR. Os .m2ts do
+    mesmo tamanho sao comparados por 12 amostras de 64 kB e, se elas batem, byte a byte (ate 2 GB cada par): num
+    disco com arquivos repetidos isso pode levar minutos, e antes a janela so mostrava "lendo as playlists" sem
+    andar nem atender o Cancelar. O resultado vai para disco._canon (o motor usa o que estiver la).
+    prog(fracao); msg(texto). Levanta Cancelado.
+    """
+    if hasattr(disco, "_canon"):
+        return disco._canon
+    msg = _msg_traduzida(msg)
+    prog = prog or (lambda f: None)
+    canon = {}
+    pasta = disco.rel("BDMV", "STREAM")
+    por_tamanho = {}
+    for n in disco.fonte.listar(pasta):
+        base, ext = os.path.splitext(n)
+        if ext.lower() in (".m2ts", ".mts"):
+            try:
+                por_tamanho.setdefault(disco.tamanho_clipe(base), []).append(base)
+            except OSError:
+                pass
+    grupos = [(tam, sorted(nomes)) for tam, nomes in por_tamanho.items() if len(nomes) >= 2 and tam > 0]
+    total = float(sum(len(nomes) for _, nomes in grupos)) or 1.0
+    if grupos:
+        msg(tr("   %d grupo(s) de .m2ts do mesmo tamanho: conferindo se são o mesmo arquivo gravado duas vezes...")
+            % len(grupos))
+    k = 0
+    for tam, nomes in grupos:
+        vistos = {}
+        for n in nomes:
+            _cancelado(cancelar)
+            try:
+                ass = disco._assinatura_conteudo(n)
+            except (OSError, ValueError):
+                ass = None
+            if ass is not None and ass in vistos:
+                a = vistos[ass]
+                if _iguais(disco, a, n, tam, cancelar, lambda x, k=k: prog((k + x) / total)):
+                    canon[n] = a
+                    msg(tr("   %s.m2ts é igual a %s.m2ts") % (n, a))
+            elif ass is not None:
+                vistos[ass] = n
+            k += 1
+            prog(k / total)
+    disco._canon = canon
+    prog(1.0)
+    return canon
+
+
+def _iguais(disco, a, b, tam, cancelar=None, prog=None, limite=2 << 30):
+    """Como bd.Disco._iguais (byte a byte ate 2 GB; acima disso as 12 amostras bastam), com Cancelar e progresso."""
+    if tam > limite:
+        return True
+    ra, rb = disco._rel_clipe(a), disco._rel_clipe(b)
+    pos = 0
+    while pos < tam:
+        _cancelado(cancelar)
+        if disco.fonte.ler_trecho(ra, pos, BLOCO_COMPARACAO) != disco.fonte.ler_trecho(rb, pos, BLOCO_COMPARACAO):
+            return False
+        pos += BLOCO_COMPARACAO
+        if prog:
+            prog(min(1.0, pos / float(tam)))
+    return True
+
+
+def playlists(disco, minimo_s=MINIMO_S, cancelar=None, msg=None, prog=None):
     """
     As playlists do disco para a janela de escolha: as recomendadas primeiro (da mais longa para a mais curta),
     depois as outras, e por ultimo as que tem pedaco faltando:
-    [{nome, duracao_s, itens, capitulos, angulos, faixas, recomendada, nota, falta}].
+    [{nome, duracao_s, itens, capitulos, angulos, faixas, recomendada, nota, falta, tamanho}] (tamanho: bytes dos
+    .m2ts da playlist, o que a juncao vai copiar). 1.8.3: cancelar/msg/prog (veja preparar_canonicos).
     """
+    preparar_canonicos(disco, cancelar, msg, prog)
+    _cancelado(cancelar)
     out = []
     for a in bd.analisar(disco, minimo_s):
         pl = a.playlist
+        try:
+            tamanho = int(disco.tamanho(pl))
+        except Exception:                                   # (so informativo)
+            tamanho = 0
         out.append({"nome": pl.nome, "duracao_s": pl.duracao / float(bd.TICKS), "itens": len(pl.itens),
                     "capitulos": len(pl.capitulos()), "angulos": pl.angulos, "faixas": _faixas(pl.resumo_faixas()),
                     "recomendada": bool(a.recomendada), "nota": _nota(a.nota),
-                    "falta": bool(disco.clipes_ausentes(pl))})
+                    "falta": bool(disco.clipes_ausentes(pl)), "tamanho": tamanho})
     out.sort(key=lambda x: (x["falta"], not x["recomendada"], -x["duracao_s"], x["nome"]))
     return out
 
@@ -344,6 +430,28 @@ def nome_sugerido(disco, nome_pl, pasta_preferida="", origem=""):
     return os.path.join(os.path.expanduser("~"), nome)
 
 
+def etapa_legivel(texto):
+    """O texto de etapa do motor (EternalRemux_core.executar: 'lendo 00001.m2ts', 'montando', 'conferindo',
+    'pronto') -> uma linha traduzida para o Registro, ou '' (nada a mostrar)."""
+    texto = (texto or "").strip()
+    m = re.match(r"lendo (\S+)$", texto)
+    if m and m.group(1) != "o":
+        return tr("Etapa: lendo %s (onde ficam os quadros-chave)...") % m.group(1)
+    return {"lendo o disco": tr("Etapa: lendo o disco..."),
+            "montando": tr("Etapa: juntando os pedaços num MKV (cópia, sem recodificar)..."),
+            "conferindo": tr("Etapa: conferindo o MKV com o disco (lê tudo de novo)...")}.get(texto, "")
+
+
+def estimativa_juncao(tamanho, conferir=True, mb_s=120.0):
+    """
+    1.8.3: (gb, minutos): quanto a juncao copia e quanto tempo leva num HD (~120 MB/s; um SSD e mais rapido, um
+    leitor de Blu-ray bem mais lento). Com a conferencia, o disco e lido duas vezes.
+    """
+    gb = max(0.0, float(tamanho)) / 1e9
+    leituras = 2.0 if conferir else 1.0
+    return gb, (float(tamanho) * leituras / (mb_s * 1e6)) / 60.0
+
+
 def gerar_mkv(disco, nome_pl, saida, ferr, msg=None, prog=None, cancelar=None, conferir=True):
     """
     Junta a playlist `nome_pl` num MKV em `saida` (pelo motor do EternalRemux: sem recodificar, LPCM -> FLAC com as
@@ -369,8 +477,16 @@ def gerar_mkv(disco, nome_pl, saida, ferr, msg=None, prog=None, cancelar=None, c
     op = rx.Opcoes(lpcm="flac", conferir=bool(conferir), nucleo_ac3=True, faixas_fora=False, angulo=1,
                    por_capitulo=False)
 
-    def andamento(x, _texto=""):
+    etapa = {"texto": None}
+
+    def andamento(x, texto=""):
         prog(int(round(100 * max(0.0, min(1.0, x)))))
+        # 1.8.3: a etapa do motor (lendo um .m2ts, juntando, conferindo) vai para o Registro quando muda; antes so a
+        # porcentagem aparecia, e a juncao de um filme inteiro parecia travada
+        t = etapa_legivel(texto)
+        if t and t != etapa["texto"]:
+            etapa["texto"] = t
+            msg("   " + t)
     try:
         res = rx.executar(disco, [pl], saida.parent, op, f, msg, andamento, cancelar, None, {pl.nome: saida.stem})
     except rx.Cancelado:

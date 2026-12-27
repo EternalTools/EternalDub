@@ -53,7 +53,7 @@ import detectar_atraso as da
 import EternalDub_musica as musica
 from EternalDub_i18n import tr
 
-VERSAO_ALINHAMENTO = "1.8.2"
+VERSAO_ALINHAMENTO = "1.8.3"
 
 SR = da.SR_AUDIO                 # 8000 Hz: o audio leve de analise
 TAXA = da.TAXA_AUDIO             # 50 quadros de caracteristicas por segundo (20 ms)
@@ -144,26 +144,33 @@ def _colocar_trilha(mus, n, sr, atraso, atempo, deriva=None, i0=0):
     return y, ok
 
 
+COLOCAR_BLOCO = 1 << 22         # 1.8.3: amostras por bloco em _colocar (~9 min a 8 kHz)
+
+
 def _colocar(mus, trilhas, inis, fins, n, sr, atempo, deriva=None):
     """
     A master na linha do tempo do clipe por varias trilhas: trilhas[k] = atraso (s) vale de inis[k] a fins[k]
     (s do clipe). Devolve (audio, de_qual_trilha) (-1 = sem musica).
     """
-    t = np.arange(n, dtype=np.float64) / sr
-    tt = t + deriva(t) if deriva is not None else t
     y = np.zeros(n, np.float32)
     idx = np.full(n, -1, np.int32)
-    xp = np.arange(len(mus))
-    for k, atraso in enumerate(trilhas):
-        dentro = (t >= inis[k]) & (t < fins[k])
-        if not dentro.any():
-            continue
-        at = atempo[k] if isinstance(atempo, (list, tuple)) else atempo      # 1.8: uma velocidade por trilha
-        pos = (tt[dentro] - atraso) * float(at) * sr
-        ok = (pos >= 0) & (pos < len(mus) - 1)
-        onde = np.where(dentro)[0][ok]
-        y[onde] = np.interp(pos[ok], xp, mus)
-        idx[onde] = k
+    xp = np.arange(len(mus), dtype=np.float64)
+    # 1.8.3: em blocos (um filme de 2 h tem 57 milhoes de amostras: os tempos, as posicoes e os indices de uma vez,
+    # em 64 bits, passavam de 2 GB por chamada). Cada amostra e calculada igual: o resultado nao muda.
+    for b0 in range(0, n, COLOCAR_BLOCO):
+        b1 = min(n, b0 + COLOCAR_BLOCO)
+        t = np.arange(b0, b1, dtype=np.float64) / sr
+        tt = t + deriva(t) if deriva is not None else t
+        for k, atraso in enumerate(trilhas):
+            dentro = (t >= inis[k]) & (t < fins[k])
+            if not dentro.any():
+                continue
+            at = atempo[k] if isinstance(atempo, (list, tuple)) else atempo      # 1.8: uma velocidade por trilha
+            pos = (tt[dentro] - atraso) * float(at) * sr
+            ok = (pos >= 0) & (pos < len(mus) - 1)
+            onde = b0 + np.where(dentro)[0][ok]
+            y[onde] = np.interp(pos[ok], xp, mus)
+            idx[onde] = k
     return y, idx
 
 
@@ -177,6 +184,32 @@ def _mediana_ponderada(v, w):
 
 
 # ================================================================= etapa 2: o caminho de maior evidencia
+# 1.8.3: VIDEOS LONGOS (um filme inteiro no fluxo Musica, LD -> Blu-ray). O caminho guarda, para cada janela, de onde
+# veio cada atraso possivel: janelas x (duracao do clipe + da master) celulas. Num videoclipe sao alguns MB; num
+# filme de 2 h, 7200 x 720000 = 5 GB (e cada janela correlacionada com a master inteira: dezenas de minutos). Acima
+# de CAMINHO_CELULAS_MAX o caminho so considera os atrasos numa FAIXA em volta do atraso global: +-CAMINHO_FAIXA_S, ou
+# mais se as duracoes das duas faixas diferem mais que isso (versao estendida). A conta de cada janela vira uma
+# correlacao curta (so a parte da master que cabe na faixa). Num videoclipe nada muda (a tabela inteira cabe).
+CAMINHO_CELULAS_MAX = 4e8        # celulas (int8) da tabela inteira: ate ~400 MB
+CAMINHO_FAIXA_S = 300.0          # +-5 min em volta do atraso global (cortes de cena de versoes diferentes cabem)
+CAMINHO_FAIXA_FOLGA_S = 60.0     # ... ou a diferenca das duracoes + 1 min
+
+
+def faixa_do_caminho(Na, Nb, taxa, q_global):
+    """
+    None (a tabela inteira cabe) ou a meia-largura (quadros) da faixa de atrasos do caminho em volta de q_global.
+    Na/Nb: quadros do clipe e da master; ja com a janela (veja caminho()).
+    """
+    w = int(round(JANELA_S * taxa))
+    h = max(1, int(round(PASSO_S * taxa)))
+    n = max(0, (Na - w) // h + 1)
+    if q_global is None or n * float((Na - w) + (Nb - w + 1)) <= CAMINHO_CELULAS_MAX:
+        return None
+    B = int(round(max(CAMINHO_FAIXA_S, abs(Na - Nb) / taxa + CAMINHO_FAIXA_FOLGA_S) * taxa))
+    B_mem = int(CAMINHO_CELULAS_MAX / max(1, n) / 2)
+    return max(int(round(30.0 * taxa)), min(B, B_mem))
+
+
 def caminho(a, b, taxa=TAXA, q_global=None, cancelar=None, prog=None):
     """
     Caminho de maior evidencia do clipe pela master.
@@ -190,6 +223,9 @@ def caminho(a, b, taxa=TAXA, q_global=None, cancelar=None, prog=None):
     Na, Nb = a.shape[1], b.shape[1]
     if Na < w + h or Nb < w + h:
         raise SemCorrespondencia("curto")
+    B_faixa = faixa_do_caminho(Na, Nb, taxa, q_global)
+    if B_faixa is not None:                                    # 1.8.3: video longo: so a faixa em volta do global
+        return _caminho_na_faixa(a, b, taxa, int(q_global), B_faixa, cancelar, prog)
     nb = a.shape[0]
     nfft = da.prox_pot2(Nb + w)
     B = np.fft.rfft(b, nfft, axis=1)
@@ -260,6 +296,89 @@ def caminho(a, b, taxa=TAXA, q_global=None, cancelar=None, prog=None):
             den = np.sqrt((fw ** 2).sum() * (sg ** 2).sum())
             ncc[k] = float((fw * sg).sum() / den) if den > 0 else 0.0
     return {"t": (inis + w / 2.0) / taxa, "atraso": (q + q0) / float(taxa), "ncc": ncc, "salto": salto}
+
+
+def _caminho_na_faixa(a, b, taxa, q_global, B, cancelar=None, prog=None):
+    """
+    caminho() so com os atrasos q_global +- B (quadros): as mesmas contas (semelhanca, piso, bonus da trilha global,
+    custo de salto), numa tabela de janelas x (2B + 1). Para cada janela, a correlacao e so com o pedaco da master
+    que cabe na faixa (uma FFT curta).
+    """
+    w = int(round(JANELA_S * taxa))
+    h = max(1, int(round(PASSO_S * taxa)))
+    Na, Nb = a.shape[1], b.shape[1]
+    nb = a.shape[0]
+    e2 = np.concatenate([[0.0], np.cumsum((b.astype(np.float64) ** 2).sum(0))])
+    Eb = e2[w:] - e2[:-w]                                      # energia de cada janela da master (Nb - w + 1)
+    inis = np.arange(0, Na - w + 1, h)
+    Mb = 2 * B + 1
+    qs = q_global - B + np.arange(Mb)                          # o atraso (quadros) de cada coluna
+    minimo = 1e-6 * w * nb
+    veio = np.zeros((len(inis), Mb), np.int8)
+    de_longe = np.zeros(len(inis), np.int64)
+    faixa = int(round(FAIXA_GLOBAL_S * taxa))
+    nfft = da.prox_pot2(Mb + 2 * w)
+    V = None
+    for k, i0 in enumerate(inis):
+        if k % 50 == 0:
+            _cancelado(cancelar)
+            if prog:
+                prog(k / len(inis))
+        fw = a[:, i0:i0 + w]
+        Ef = float((fw.astype(np.float64) ** 2).sum())
+        E = np.zeros(Mb)
+        if Ef > minimo:
+            # janela da master que comeca em j = i0 - q (q da faixa): j de i0 - q_max ate i0 - q_min
+            j_lo, j_hi = i0 - int(qs[-1]), i0 - int(qs[0])
+            jl, jh = max(0, j_lo), min(Nb - w, j_hi)
+            if jh >= jl:
+                seg = b[:, jl:jh + w]
+                S = (np.conj(np.fft.rfft(fw, nfft, axis=1)) * np.fft.rfft(seg, nfft, axis=1)).sum(0)
+                c = np.fft.irfft(S, nfft)[:jh - jl + 1]           # c[x]: janela da master em j = jl + x
+                ncc = c / np.sqrt(Ef * Eb[jl:jh + 1] + 1e-9)
+                ncc[Eb[jl:jh + 1] < minimo] = 0.0
+                col = (i0 - (jl + np.arange(jh - jl + 1))) - (q_global - B)
+                E[col] = np.clip(ncc - PISO_NCC, 0.0, None)
+            lo, hi = max(0, B - faixa), min(Mb, B + faixa + 1)  # desempate a favor da trilha global
+            E[lo:hi] += BONUS_GLOBAL * (E[lo:hi] > 0)
+        if V is None:
+            V = E
+            continue
+        melhor = V.copy()
+        e = np.zeros(Mb, np.int8)
+        viz = np.full(Mb, -np.inf)
+        viz[1:] = V[:-1]
+        m = viz > melhor
+        melhor[m], e[m] = viz[m], -1
+        viz = np.full(Mb, -np.inf)
+        viz[:-1] = V[1:]
+        m = viz > melhor
+        melhor[m], e[m] = viz[m], 1
+        j = int(np.argmax(V))
+        m = (V[j] - CUSTO_SALTO) > melhor
+        melhor[m], e[m] = V[j] - CUSTO_SALTO, 2
+        veio[k], de_longe[k] = e, j
+        V = melhor + E
+    n = len(inis)
+    col = np.empty(n, np.int64)
+    col[-1] = int(np.argmax(V))
+    salto = np.zeros(n, bool)
+    for k in range(n - 1, 0, -1):
+        e = int(veio[k, col[k]])
+        if e == 2:
+            col[k - 1], salto[k] = de_longe[k], True
+        else:
+            col[k - 1] = col[k] + e
+    q = qs[col]
+    ncc = np.zeros(n)
+    for k, i0 in enumerate(inis):                              # a semelhanca (sem piso nem bonus) ao longo do caminho
+        j0 = int(i0 - q[k])
+        if 0 <= j0 <= Nb - w:
+            fw = a[:, i0:i0 + w].astype(np.float64)
+            sg = b[:, j0:j0 + w].astype(np.float64)
+            den = np.sqrt((fw ** 2).sum() * (sg ** 2).sum())
+            ncc[k] = float((fw * sg).sum() / den) if den > 0 else 0.0
+    return {"t": (inis + w / 2.0) / taxa, "atraso": q / float(taxa), "ncc": ncc, "salto": salto, "faixa_s": B / taxa}
 
 
 def trechos_do_caminho(cam, inclinacao=None):
@@ -471,6 +590,20 @@ def degraus(tc, L, conta, tr):
 
 
 # ================================================================= etapa 4: semelhanca por quadro e prova do corte
+MEDIR_BLOCO = 1 << 21           # 1.8.3: amostras de clipe por bloco em _Quadros.medir (~4 min a 8 kHz)
+
+
+def _reamostrar_onda(x, r):
+    """x tocado r vezes mais devagar (n = len(x) * r amostras), float32, em blocos: o mesmo np.interp de sempre."""
+    n = int(len(x) * r)
+    xp = np.arange(len(x), dtype=np.float64)
+    y = np.empty(n, np.float32)
+    for b0 in range(0, n, COLOCAR_BLOCO):
+        b1 = min(n, b0 + COLOCAR_BLOCO)
+        y[b0:b1] = np.interp(np.arange(b0, b1) / r, xp, x)
+    return y
+
+
 class _Quadros:
     """
     Semelhanca (correlacao normalizada, banda de 80 a 1000 Hz, busca de +-2 ms) do clipe com a master colocada por
@@ -495,9 +628,23 @@ class _Quadros:
         if i_b - i_a < L + 2 * K + 1:
             z = np.zeros(0)
             return z, z, z, np.zeros(0, bool)
-        m, ok = _colocar_trilha(self.musb, i_b - i_a, sr, atraso, self.atempo, self.deriva, i_a)
         inis = np.arange(K, i_b - i_a - L - K, H)
-        g, e, c = musica._ganhos(self.refb[i_a:i_b], m, ok, inis, L, K)
+        # 1.8.3: em blocos de quadros (num filme, um trecho de meia hora colocava a master inteira dele de uma vez,
+        # em 64 bits). Cada quadro so depende da janela dele: o resultado e o mesmo.
+        G, E, C = [], [], []
+        passo = max(1, MEDIR_BLOCO // H)
+        for c0 in range(0, len(inis), passo):
+            bloco = inis[c0:c0 + passo]
+            s0, s1 = i_a + int(bloco[0]) - K, min(i_b, i_a + int(bloco[-1]) + L + K)
+            m, ok = _colocar_trilha(self.musb, s1 - s0, sr, atraso, self.atempo, self.deriva, s0)
+            g, e, c = musica._ganhos(self.refb[s0:s1], m, ok, bloco - (bloco[0] - K), L, K)
+            G.append(g)
+            E.append(e)
+            C.append(c)
+        if not G:
+            z = np.zeros(0)
+            return z, z, z, np.zeros(0, bool)
+        g, e, c = np.concatenate(G), np.concatenate(E), np.concatenate(C)
         return (i_a + inis + L / 2.0) / sr, c, e, np.isfinite(g)
 
 
@@ -1131,8 +1278,7 @@ def alinhar(xa, xb, sr=SR, max_offset_s=None, cancelar=None, msg=None, prog=None
     _cancelado(cancelar)
     # a velocidade muda o TOM junto (fita, quadros): a master e comparada ja tocada na velocidade do clipe
     if abs(r0 - 1.0) > 1e-9:
-        n = int(len(xb) * r0)
-        bw = da.caracteristicas_audio(np.interp(np.arange(n) / r0, np.arange(len(xb)), xb).astype(np.float32))
+        bw = da.caracteristicas_audio(_reamostrar_onda(xb, r0))           # (1.8.3: em blocos)
     else:
         bw = b
     base = {"r": r0, "extra_r": 1.0, "escolhido": escolhido, "tabela": tabela, "metodo": "audio", "modo": "completo",
@@ -1728,3 +1874,270 @@ def alinhar_album(xa, xb, inicios_s, sr=SR, cancelar=None, msg=None, prog=None, 
 def _mmss(s):
     s = max(0.0, float(s))
     return "%d:%02d" % (int(s // 60), int(s % 60))
+
+
+# ================================================================= 1.8.3: o MAPA DE UMA DUBLAGEM afinado pela onda
+# O mapa por trechos (detectar_atraso.mapa_trechos) mede em quadros de caracteristicas de 20 ms e junta mudancas
+# menores que 80 ms: para outro idioma e o certo (as falas sao outras; so musica e efeitos batem). Mas uma faixa no
+# MESMO idioma (LD/VHS -> Blu-ray, a mesma mixagem ou quase) tem a mesma onda do filme: ai uma diferenca de edicao de
+# 1 ou 2 quadros (42 ou 83 ms) sumia na juncao e o erro ficava dividido entre os dois lados (21 ms por minutos: o
+# "drift em partes" relatado pelo BusterD). Aqui, depois do mapa, cada pedaco e conferido pela FORMA DE ONDA
+# (GCC-PHAT em janelas de 4 s, fracao de milissegundo): o atraso de cada pedaco e afinado e um degrau firme dentro
+# dele (a edicao de 1 ou 2 quadros) vira uma emenda no ponto exato. So com prova: janela sem pico claro nao conta, e um
+# pedaco sem janelas confiaveis fica como o mapa o pos (dublagem em outro idioma com pouca musica, por exemplo).
+ONDA_MAPA_JANELA_S = 4.0         # s de cada janela
+ONDA_MAPA_PASSO_S = 2.0          # uma janela a cada 2 s
+ONDA_MAPA_BUSCA_S = 0.12         # +-120 ms em volta do mapa (ele junta ate 80 ms)
+ONDA_MAPA_Q = 1.5                # pico / segundo pico (fora de +-3 ms) para a janela ser confiavel
+ONDA_MAPA_MIN = 3                # janelas confiaveis para um pedaco (ou parte dele) ter o atraso afinado
+ONDA_MAPA_DEGRAU_S = 0.008       # degrau minimo dentro de um pedaco (menos que isso e a tolerancia da conferencia)
+ONDA_MAPA_FIRME = 4              # ... firme por pelo menos 4 janelas confiaveis seguidas (8 s)
+ONDA_MAPA_CONCORDA_S = 0.0015    # ... que concordam entre si ate 1,5 ms (a mesma onda da bem menos: 0,1 a 0,5 ms; uma fita
+#                                    oscilando, que escorrega devagar, nao fica tao firme)
+ONDA_MAPA_MAX_S = 0.10           # um ajuste maior que isso nao e "afinar": fica como o mapa pos
+ONDA_MAPA_QUADRO_S = 0.10        # o ponto exato de um degrau: quadros de 100 ms ...
+ONDA_MAPA_QUADRO_PASSO_S = 0.01  # ... a cada 10 ms
+ONDA_MAPA_EMPATE = 0.5           # ... pontos com a soma ate isto do maximo empatam (fica o do meio)
+ONDA_MAPA_VEL_MIN_S = 0.002      # velocidade fina: so corrige se a rampa der pelo menos 2 ms no filme inteiro
+ONDA_MAPA_VEL_PONTOS = 30        # ... com pelo menos 30 janelas confiaveis
+
+
+def _janela_da_dub(xb, sr, d0, n, atempo):
+    """n amostras da dublagem a partir de d0 (s, tempo original), ja na velocidade do filme (atempo: dub/filme)."""
+    if abs(atempo - 1.0) < 1e-9:
+        i0 = int(round(d0 * sr))
+        if i0 < 0 or i0 + n > len(xb):
+            return None
+        return xb[i0:i0 + n]
+    pos = d0 * sr + np.arange(n) * atempo
+    if pos[0] < 0 or pos[-1] >= len(xb) - 1:
+        return None
+    # so o pedaco da janela (antes: um indice do tamanho da dublagem inteira a cada janela; num filme, minutos)
+    i0 = int(np.floor(pos[0]))
+    i1 = min(len(xb), int(np.ceil(pos[-1])) + 2)
+    return np.interp(pos - i0, np.arange(i1 - i0, dtype=np.float64), xb[i0:i1]).astype(np.float32)
+
+
+def _medidas_da_onda(xa, xb, sr, p, atempo, cancelar=None):
+    """
+    As janelas de um pedaco [fi, ff, di]: [(t_centro, e, q)] com e = quanto a dublagem esta ADIANTADA no pedaco (s,
+    tempo da dublagem): o som certo para o tempo t do filme esta em di + (t - fi) * atempo + e. q = pico/2o pico.
+    """
+    fi, ff, di = float(p[0]), float(p[1]), float(p[2])
+    W, H = ONDA_MAPA_JANELA_S, ONDA_MAPA_PASSO_S
+    n = int(round(W * sr))
+    out = []
+    t0 = fi + 0.5
+    while t0 + W <= ff - 0.5:
+        _cancelado(cancelar)
+        i0 = int(round(t0 * sr))
+        if i0 + n <= len(xa):
+            a = xa[i0:i0 + n]
+            b = _janela_da_dub(xb, sr, di + (t0 - fi) * atempo, n, atempo)
+            if b is not None and float(np.dot(a, a)) > 1e-8 * n and float(np.dot(b, b)) > 1e-8 * n:
+                x, p1, p2 = musica._atraso_gcc(a, b, sr, ONDA_MAPA_BUSCA_S)
+                q = p1 / max(p2, 1e-9)
+                out.append((t0 + W / 2.0, x * atempo, q))
+        t0 += H
+    return out
+
+
+def _niveis(meds):
+    """
+    Divide as medidas confiaveis [(t, e)] de um pedaco em niveis constantes: [(t_ultimo_do_anterior, t_primeiro_do_
+    seguinte, e_nivel)]. Um nivel novo so comeca com ONDA_MAPA_FIRME medidas seguidas, concordando entre si, longe do
+    nivel atual por pelo menos ONDA_MAPA_DEGRAU_S. Devolve [(t_ini, t_fim, e, n)] (t: centros das janelas).
+    """
+    if len(meds) < ONDA_MAPA_MIN:
+        return []
+    t = np.array([m[0] for m in meds])
+    e = np.array([m[1] for m in meds])
+    niveis, ini = [], 0
+    i = max(ONDA_MAPA_MIN, ONDA_MAPA_FIRME)
+    while i <= len(e) - ONDA_MAPA_FIRME:
+        antes, bloco = e[i - ONDA_MAPA_FIRME:i], e[i:i + ONDA_MAPA_FIRME]
+        m_antes, m_bloco = float(np.median(antes)), float(np.median(bloco))
+        # um DEGRAU (edicao): os 8 s logo antes firmes num valor, os 8 s logo depois firmes em outro, e o salto entre
+        # as duas janelas vizinhas (no maximo 2 janelas sem medida no meio). Uma fita com a velocidade oscilando
+        # (VHS) escorrega devagar: nunca fica firme dos dois lados de um salto desse tamanho.
+        if abs(m_bloco - m_antes) >= ONDA_MAPA_DEGRAU_S and i - ini >= ONDA_MAPA_MIN \
+                and np.all(np.abs(bloco - m_bloco) <= ONDA_MAPA_CONCORDA_S) \
+                and np.all(np.abs(antes - m_antes) <= ONDA_MAPA_CONCORDA_S) \
+                and t[i] - t[i - 1] <= 3.0 * ONDA_MAPA_PASSO_S + 1e-6:
+            niveis.append((ini, i - 1))
+            ini = i
+            i += ONDA_MAPA_FIRME
+            continue
+        i += 1
+    niveis.append((ini, len(e) - 1))
+    out = []
+    for a, b in niveis:
+        sel = e[a:b + 1]
+        med = float(np.median(sel))
+        # (dentro do nivel, um ponto fora por mais de 3x a tolerancia e ruido: o nivel e a mediana dos que concordam)
+        boas = sel[np.abs(sel - med) <= 3 * ONDA_MAPA_CONCORDA_S]
+        out.append((float(t[a]), float(t[b]), float(np.median(boas)) if len(boas) else med, int(b - a + 1)))
+    # niveis vizinhos que ficaram iguais (a mediana mudou com os pontos fora) viram um so
+    juntos = [list(out[0])]
+    for n_ in out[1:]:
+        if abs(n_[2] - juntos[-1][2]) < 0.5 * ONDA_MAPA_DEGRAU_S:
+            u = juntos[-1]
+            u[2] = (u[2] * u[3] + n_[2] * n_[3]) / (u[3] + n_[3])
+            u[1], u[3] = n_[1], u[3] + n_[3]
+        else:
+            juntos.append(list(n_))
+    return [tuple(x) for x in juntos]
+
+
+def _ncc_quadros(a, b, L, H):
+    """Semelhanca (correlacao normalizada) de cada quadro de L amostras (passo H) de a com o de b."""
+    n = min(len(a), len(b))
+    k = np.arange(0, n - L + 1, H)
+    if not len(k):
+        return np.zeros(0)
+    ca = np.concatenate([[0.0], np.cumsum(a.astype(np.float64) ** 2)])
+    cb = np.concatenate([[0.0], np.cumsum(b.astype(np.float64) ** 2)])
+    ab = np.concatenate([[0.0], np.cumsum(a[:n].astype(np.float64) * b[:n])])
+    num = ab[k + L] - ab[k]
+    den = np.sqrt((ca[k + L] - ca[k]) * (cb[k + L] - cb[k])) + 1e-12
+    return num / den
+
+
+def _ponto_do_degrau(xa, xb, sr, p, atempo, e1, e2, t_lo, t_hi):
+    """
+    Onde (s do filme) o nivel e1 da lugar ao e2, entre t_lo e t_hi: o ponto que maximiza (antes: o som bate em e1;
+    depois: em e2), em quadros de 100 ms a cada 10 ms. None se nao der para medir.
+    """
+    fi, di = float(p[0]), float(p[2])
+    t_lo, t_hi = max(t_lo, fi), min(t_hi, float(p[1]))
+    n = int(round((t_hi - t_lo) * sr))
+    if n < int(0.5 * sr):
+        return None
+    i0 = int(round(t_lo * sr))
+    if i0 < 0 or i0 + n > len(xa):
+        return None
+    a = xa[i0:i0 + n]
+    b1 = _janela_da_dub(xb, sr, di + (t_lo - fi) * atempo + e1, n, atempo)
+    b2 = _janela_da_dub(xb, sr, di + (t_lo - fi) * atempo + e2, n, atempo)
+    if b1 is None or b2 is None:
+        return None
+    L, H = int(round(ONDA_MAPA_QUADRO_S * sr)), int(round(ONDA_MAPA_QUADRO_PASSO_S * sr))
+    s1, s2 = _ncc_quadros(a, b1, L, H), _ncc_quadros(a, b2, L, H)
+    if len(s1) < 3:
+        return None
+    d = s1 - s2
+    D = np.concatenate([[0.0], np.cumsum(d)])           # D[k]: soma de (e1 - e2) antes do quadro k
+    score = D - (D[-1] - D)                             # antes a favor de e1, depois a favor de e2
+    # um trecho em que os dois lados batem igual (musica sustentada, silencio) faz um plato no maximo: o ponto e o
+    # meio dele (antes, o primeiro maximo: num caso real, 1,5 s depois do corte)
+    perto = np.flatnonzero(score >= score.max() - ONDA_MAPA_EMPATE)
+    k = int(perto[len(perto) // 2]) if len(perto) else int(np.argmax(score))
+    # (o quadro k-1 ainda bate em e1 e o k ja bate em e2; um quadro so "vira" quando mais da metade dele passou do
+    # ponto, entao o ponto e o comeco do quadro k, nao o meio dele: conferido num degrau de 1 quadro, +-10 ms)
+    return t_lo + (k * H) / sr
+
+
+def _rampa(niveis_e_medidas):
+    """
+    A inclinacao comum (s de dublagem por s de filme) das medidas em volta do nivel de cada trecho: [(medidas
+    [(t, e)], niveis)] -> (inclinacao, pontos, duracao coberta). Um atempo com 1 ppm a mais da 7 ms num filme de 2 h.
+    """
+    sxy = sxx = 0.0
+    n, t_min, t_max = 0, np.inf, -np.inf
+    for meds, niveis in niveis_e_medidas:
+        for t0, t1, e_nivel, _ in niveis:
+            sel = [(t, e) for t, e in meds if t0 <= t <= t1 and abs(e - e_nivel) <= 4 * ONDA_MAPA_CONCORDA_S]
+            if len(sel) < 8 or sel[-1][0] - sel[0][0] < 60.0:
+                continue
+            tt = np.array([x[0] for x in sel])
+            ee = np.array([x[1] for x in sel])
+            tt, ee = tt - tt.mean(), ee - ee.mean()
+            sxy += float((tt * ee).sum())
+            sxx += float((tt * tt).sum())
+            n += len(sel)
+            t_min, t_max = min(t_min, sel[0][0]), max(t_max, sel[-1][0])
+    if sxx <= 0:
+        return 0.0, 0, 0.0
+    return sxy / sxx, n, float(t_max - t_min)
+
+
+def afinar_mapa_pela_onda(xa, xb, pedacos, atempo, sr=SR, cancelar=None, msg=None, prog=None, _vel=True):
+    """
+    1.8.3: afina os pedacos de um mapa de dublagem [[ini_filme, fim_filme, ini_dub(tempo original)]] pela forma de
+    onda (veja acima). xa: filme; xb: dublagem (mono, `sr`, float, tempo original); atempo: dub/filme.
+    Devolve (pedacos_novos, relatorio): relatorio = {"janelas", "confiaveis", "afinados" (pedacos com o atraso
+    afinado), "ajustes_ms" (o ajuste de cada pedaco afinado), "degraus": [{"t", "delta_ms"}], "aplicado"}.
+    Nada muda sem prova: um pedaco sem ONDA_MAPA_MIN janelas confiaveis fica igual.
+    """
+    prog = prog or (lambda f: None)
+    xa, xb = _f32(xa), _f32(xb)
+    atempo = float(atempo or 1.0)
+    novos, ajustes, degraus, todos = [], [], [], []
+    n_jan = n_conf = 0
+    total = max(1e-9, sum(max(0.0, float(p[1]) - float(p[0])) for p in pedacos))
+    feito = 0.0
+    for p in pedacos:
+        fi, ff, di = float(p[0]), float(p[1]), float(p[2])
+        extra = list(p[3:])
+        meds = _medidas_da_onda(xa, xb, sr, p, atempo, cancelar)
+        feito += max(0.0, ff - fi)
+        prog(feito / total)
+        n_jan += len(meds)
+        conf = [(t, e) for t, e, q in meds if q >= ONDA_MAPA_Q and abs(e) <= ONDA_MAPA_MAX_S]
+        n_conf += len(conf)
+        niveis = _niveis(conf)
+        todos.append((conf, niveis))
+        if not niveis:
+            novos.append(list(p))
+            continue
+        # os limites de cada nivel no filme: o ponto exato de cada degrau, entre as janelas dos dois lados
+        cortes = []
+        for k in range(len(niveis) - 1):
+            ta, tb = niveis[k][1], niveis[k + 1][0]
+            # a janela que ainda bate no nivel de antes tem mais da metade dela antes do corte, e a que ja bate no de
+            # depois, mais da metade depois: o corte esta entre os dois centros
+            tc = _ponto_do_degrau(xa, xb, sr, p, atempo, niveis[k][2], niveis[k + 1][2], ta - 0.1, tb + 0.1)
+            cortes.append(tc if tc is not None else 0.5 * (ta + tb))
+        limites = [fi] + cortes + [ff]
+        for k, (_, _, e, _) in enumerate(niveis):
+            a0, a1 = limites[k], limites[k + 1]
+            d0 = di + (a0 - fi) * atempo + e
+            if k > 0:
+                de = e - niveis[k - 1][2]                  # > 0: a dublagem pula (tem material a mais)
+                degraus.append({"t": float(a0), "delta_ms": 1000.0 * de})
+                if de < 0:                                 # a dublagem nao tem o pedaco: buraco no filme
+                    anterior = novos[-1]
+                    fim_dub = anterior[2] + (anterior[1] - anterior[0]) * atempo
+                    a0 = a0 + (-de) / atempo
+                    d0 = fim_dub
+            if a1 - a0 > 0.02:
+                novos.append([round(a0, 4), round(a1, 4), round(d0, 4)] + extra)
+            ajustes.append(1000.0 * e)
+    residuos = [abs(e - nv[2]) for conf, niveis in todos for nv in niveis for t, e in conf if nv[0] <= t <= nv[1]]
+    rel = {"janelas": n_jan, "confiaveis": n_conf, "afinados": len(ajustes), "ajustes_ms": ajustes,
+           "degraus": degraus, "aplicado": bool(ajustes), "atempo": atempo, "atempo_antes": atempo,
+           "espalhamento_ms": 1000.0 * float(np.median(residuos)) if residuos else 0.0}
+    # velocidade fina: uma rampa comum a todos os trechos (o atempo do mapa com 1 ppm a mais ou a menos) vira uma
+    # velocidade nova, e tudo e medido de novo com ela (uma vez so)
+    if _vel:
+        incl, pontos, cobre = _rampa(todos)
+        if pontos >= ONDA_MAPA_VEL_PONTOS and abs(incl) * max(cobre, total) >= ONDA_MAPA_VEL_MIN_S:
+            novos2, rel2 = afinar_mapa_pela_onda(xa, xb, pedacos, atempo + incl, sr, cancelar, None, None, False)
+            # so fica se melhorou de verdade: as medidas mais juntas em volta dos niveis (uma fita oscilando nao
+            # tem rampa: a velocidade nova nao junta nada e e descartada)
+            if rel2["confiaveis"] >= 0.9 * n_conf and rel2["espalhamento_ms"] < 0.7 * rel["espalhamento_ms"]:
+                rel2["atempo_antes"] = atempo
+                novos, rel = novos2, rel2
+    if msg and rel["janelas"]:
+        if rel["atempo"] != rel["atempo_antes"]:
+            msg(tr("Forma de onda: velocidade afinada de x%.7f para x%.7f (%+.1f ppm).") % (
+                rel["atempo_antes"], rel["atempo"], 1e6 * (rel["atempo"] / rel["atempo_antes"] - 1.0)))
+        mediano = float(np.median(np.abs(rel["ajustes_ms"]))) if rel["ajustes_ms"] else 0.0
+        msg(tr("Forma de onda: %d de %d janelas confiáveis; %d trecho(s) afinado(s) (ajuste mediano %.1f ms), %d "
+               "degrau(s) pequeno(s) achado(s).") % (rel["confiaveis"], rel["janelas"], rel["afinados"], mediano,
+                                                      len(rel["degraus"])))
+        for d in rel["degraus"][:20]:
+            msg(tr("   degrau em %s: %+.1f ms (%s)") % (_mmss(d["t"]), d["delta_ms"],
+                                                       tr("a dublagem pula") if d["delta_ms"] > 0 else
+                                                       tr("falta na dublagem: entra um buraco")))
+    return novos, rel

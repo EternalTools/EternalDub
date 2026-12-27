@@ -27,7 +27,7 @@ import EternalDub_core as core
 import EternalDub_musica as musica
 from EternalDub_i18n import tr
 
-VERSAO_AUDIO = "1.8.2"
+VERSAO_AUDIO = "1.8.3"
 
 SR_PREVIA = 48000        # taxa da previa (mono, float32 -> 16 bits ao tocar)
 PRE_ROLL = 0.3           # s lidos antes do ponto de partida (o filtro de velocidade aquece; a busca perde um quadro)

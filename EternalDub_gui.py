@@ -69,7 +69,7 @@ except ImportError:                     # sem o arquivo de idiomas: avisa (em po
 
 # Os arquivos .py do EternalDub precisam ser da MESMA versao. Se a pasta tiver arquivos misturados
 # (ex.: "EternalDub_core (1).py" baixado ao lado do antigo), o programa avisa logo ao abrir.
-VERSAO_ARQUIVOS = "1.8.2"
+VERSAO_ARQUIVOS = "1.8.3"
 ARQUIVOS = ("EternalDub_gui.py", "EternalDub_core.py", "EternalDub_emendas.py", "EternalDub_audio.py",
             "EternalDub_musica.py", "EternalDub_alinhamento.py", "EternalDub_master.py", "EternalDub_fluxo.py",
             "EternalDub_camadas.py", "EternalDub_mpls.py", "EternalDub_video.py", "EternalDub_legendas.py",
@@ -1168,6 +1168,9 @@ class EscolherIdioma(QDialog):
 
 
 # ============================================================ assistente de entrada (1.6)
+FILME_LONGO_S = 20 * 60.0          # 1.8.3: a partir daqui o video e um filme (o assistente avisa no fluxo Musica)
+
+
 class AssistenteEntrada(QDialog):
     """
     Aparece SEMPRE que um audio e adicionado (botao, menu ou arrastando). A pessoa diz, sem o programa adivinhar:
@@ -1236,6 +1239,21 @@ class AssistenteEntrada(QDialog):
                 self.lbl_vivo.setWordWrap(True)
                 self.lbl_vivo.setStyleSheet("color: gray;")
                 ls.addWidget(self.lbl_vivo)
+                # 1.8.3 (BusterD: LD -> Blu-ray no fluxo Musica): um FILME no mesmo idioma tem caminho melhor
+                dur = float(getattr(filme, "duracao", 0) or 0)
+                self._filme_longo = dur >= FILME_LONGO_S
+                self.lbl_filme_longo = ui_curto(
+                    QLabel(), "ⓘ " + tr("Filme? Veja a dica"),
+                    tr("Este vídeo tem %s. O fluxo Música foi feito para um videoclipe ou um show: a mesma gravação, "
+                       "amostra a amostra. Num filme no MESMO idioma (LD, VHS ou DVD -> Blu-ray) ele também serve se "
+                       "a mixagem for a mesma, mas, se a forma de onda não provar (outra mixagem), vira um atraso só "
+                       "para o filme inteiro, e diferenças de edição viram drift em partes.\n\nPara um filme, o "
+                       "caminho recomendado é [A] Dublagem: a detecção usa as falas também, e \"Sincronizar trecho "
+                       "por trecho\" acha os cortes diferentes e afina cada trecho pela forma de onda (diferenças de "
+                       "1 ou 2 quadros, menos de 1 ms quando a onda é a mesma).") % fmt_tempo(dur))
+                self.lbl_filme_longo.setWordWrap(True)
+                self.lbl_filme_longo.setStyleSheet("color: #b8860b;")
+                ls.addWidget(self.lbl_filme_longo)
                 lc.addWidget(self.sub)
                 self.grupo_vivo.buttonToggled.connect(lambda *_: self._atualizar())
             lay.addWidget(caixa)
@@ -1305,6 +1323,7 @@ class AssistenteEntrada(QDialog):
         for w in (self.lbl_pontas, self.pontas):
             w.setVisible(musica_ and vivo is not None)
         self.chk_preservar.setVisible(musica_ and vivo is True)
+        self.lbl_filme_longo.setVisible(musica_ and vivo is False and self._filme_longo)
         self.chk_clipe.setVisible(musica_ and vivo is not None and self._ref_sem_idioma)
         # os textos que dependem de ser videoclipe ou show
         ui_curto(self.lbl_pontas, tr("Pontas"),
@@ -2161,7 +2180,8 @@ class EscolherPlaylist(QDialog):
     "Mostrar todas". resultado() -> (nome da playlist, conferir).
     """
 
-    COLUNAS = ("", N_("Playlist"), N_("Duração"), N_("Pedaços"), N_("Capítulos"), N_("Faixas"), N_("Observação"))
+    COLUNAS = ("", N_("Playlist"), N_("Duração"), N_("Pedaços"), N_("Capítulos"), N_("Tamanho"), N_("Faixas"),
+               N_("Observação"))
 
     def __init__(self, nome_disco, lista, escolhida=None, parent=None):
         super().__init__(parent)
@@ -2182,11 +2202,12 @@ class EscolherPlaylist(QDialog):
         self.tab.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tab.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         for i, x in enumerate(self.lista):
+            tam = x.get("tamanho", 0) or 0
             valores = ["★" if x["recomendada"] else "", x["nome"], self._duracao(x["duracao_s"]), str(x["itens"]),
-                       str(x["capitulos"]), x["faixas"], x["nota"]]
+                       str(x["capitulos"]), ("%.1f GB" % (tam / 1e9)) if tam else "", x["faixas"], x["nota"]]
             for c, v in enumerate(valores):
                 item = QTableWidgetItem(v)
-                if c in (5, 6):
+                if c in (6, 7):
                     item.setToolTip(v)
                 else:
                     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -2197,10 +2218,10 @@ class EscolherPlaylist(QDialog):
         h = self.tab.horizontalHeader()
         for c in range(len(self.COLUNAS)):
             h.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
-        h.setSectionResizeMode(5, QHeaderView.ResizeMode.Interactive)   # faixas: largura limitada (o resto na dica)
-        h.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
-        self.tab.resizeColumnToContents(5)
-        self.tab.setColumnWidth(5, min(self.tab.columnWidth(5), 440))
+        h.setSectionResizeMode(6, QHeaderView.ResizeMode.Interactive)   # faixas: largura limitada (o resto na dica)
+        h.setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
+        self.tab.resizeColumnToContents(6)
+        self.tab.setColumnWidth(6, min(self.tab.columnWidth(6), 440))
         self.tab.cellDoubleClicked.connect(lambda r, _c: self.accept() if not self.lista[r]["falta"] else None)
         lay.addWidget(self.tab)
         self.chk_todas = ui_curto(QCheckBox(""), tr("Mostrar todas"), tr("Mostrar também as repetidas e as curtas"))
@@ -2209,6 +2230,7 @@ class EscolherPlaylist(QDialog):
         self.chk_conferir = ui_curto(QCheckBox(""), tr("Conferir"), tr("Conferir o MKV com o disco depois de juntar (lê o disco de novo: mais lento, "
                                          "mas prova que nenhum quadro nem amostra se perdeu)"))
         self.chk_conferir.setChecked(True)
+        self.chk_conferir.toggled.connect(lambda _v: self._estado())
         lay.addWidget(self.chk_conferir)
         bb = QDialogButtonBox()
         self.b_ok = ui_botao(bb.addButton(tr("Juntar"), QDialogButtonBox.ButtonRole.AcceptRole),
@@ -2241,6 +2263,15 @@ class EscolherPlaylist(QDialog):
         r = self.tab.currentRow()
         self.b_ok.setEnabled(0 <= r < len(self.lista) and not self.lista[r]["falta"] and
                              bool(self.tab.selectionModel().selectedRows()))
+        # 1.8.3: juntar nao e "abrir": o filme inteiro e copiado (e lido de novo para conferir). A dica diz quanto.
+        if 0 <= r < len(self.lista) and self.lista[r].get("tamanho"):
+            gb, minutos = mpls.estimativa_juncao(self.lista[r]["tamanho"], self.chk_conferir.isChecked())
+            ui_botao(self.b_ok,
+                (tr("Juntar esta playlist num MKV: copia %.1f GB e depois lê tudo de novo para conferir (num HD, uns "
+                    "%d min). Abrir só um .m2ts é mais rápido, mas pega só aquele pedaço, sem capítulos.")
+                 if self.chk_conferir.isChecked() else
+                 tr("Juntar esta playlist num MKV: copia %.1f GB (num HD, uns %d min). Abrir só um .m2ts é mais "
+                    "rápido, mas pega só aquele pedaço, sem capítulos.")) % (gb, max(1, int(round(minutos)))))
 
     def resultado(self):
         r = self.tab.currentRow()
@@ -2419,6 +2450,12 @@ class Janela(QMainWindow):
         self.a_mapa = self._acao(tr("Sincronizar trecho por trecho..."), self.acao_mapear, "Ctrl+M", None,
                                  tr("Para versões com cortes diferentes: mede o atraso a cada segundo e monta a "
                                     "dublagem pedaço por pedaço"))
+        self.a_video_ref = self._acao(tr("Vídeo de referência..."), self.acao_video_ref, None, None,
+                                      tr("Um vídeo com a mesma linha do tempo do áudio da dublagem (ex.: a captura do "
+                                         "LD de onde o áudio saiu): a sincronia por trechos confere as emendas grandes "
+                                         "pela imagem dele. Resolução diferente (SD x HD) não importa; com proporções "
+                                         "diferentes (4:3 x 16:9) ele tenta pan&scan e open matte centrados e só "
+                                         "usa a imagem onde ela prova"))
         self.a_fita = self._acao(tr("Medir a velocidade da fita no clipe (VHS)"), self.acao_fita, None, None,
                                  tr("Mede como a velocidade da fita variou ao longo da música, para a música em alta "
                                     "qualidade acompanhar"))
@@ -2503,8 +2540,8 @@ class Janela(QMainWindow):
         m.addSeparator()
         m.addAction(self.a_add_leg)
         m = mb.addMenu(tr("Sincronização"))
-        for a in (self.a_det, self.a_det_arq, self.a_det_completo, self.a_det_vid, self.a_mapa, self.a_pontas,
-                  self.a_fita, self.a_camadas):
+        for a in (self.a_det, self.a_det_arq, self.a_det_completo, self.a_det_vid, self.a_mapa, self.a_video_ref,
+                  self.a_pontas, self.a_fita, self.a_camadas):
             m.addAction(a)
         m.addSeparator()
         m.addAction(self.a_leg_trechos)            # 1.6.9
@@ -3091,6 +3128,7 @@ class Janela(QMainWindow):
         self.a_det.setEnabled(tem_film and tem_dub and not ocupado)
         self.a_det_arq.setEnabled(tem_film and tem_dub and not ocupado)
         self.a_det_vid.setEnabled(tem_film and tem_dub and not ocupado and not eh_musica)
+        self.a_video_ref.setEnabled(tem_film and tem_dub and not ocupado and not eh_musica)
         self.a_pontas.setEnabled(tem_film and eh_musica and not ocupado)
         self.a_fita.setEnabled(tem_film and eh_musica and not ocupado)
         for w in (self.lbl_fita_tit, self.caixa_fita):
@@ -3414,10 +3452,15 @@ class Janela(QMainWindow):
             return
 
         def job(msg, prog, cancelar):
+            # 1.8.3: etapas no Registro, progresso e Cancelar de verdade (a busca de .m2ts repetidos le o disco e
+            # podia levar minutos sem dar sinal)
+            msg(tr("   lendo as playlists e as informações dos pedaços..."))
             disco, pedida = mpls.abrir(caminho, msg)
             try:
-                return disco, pedida, mpls.playlists(disco)
-            except Exception:
+                lista = mpls.playlists(disco, cancelar=cancelar, msg=msg, prog=lambda f: prog(int(round(100 * f))))
+                msg(tr("   %d playlist(s) lida(s).") % len(lista))
+                return disco, pedida, lista
+            except BaseException:
                 mpls.fechar(disco)
                 raise
 
@@ -3472,6 +3515,12 @@ class Janela(QMainWindow):
         if not saida.lower().endswith(".mkv"):
             saida += ".mkv"
         ferr = self.ferr
+        gb, minutos = mpls.estimativa_juncao(info.get("tamanho", 0), conferir)
+        if gb > 0:                                  # 1.8.3: o que vai acontecer (e quanto demora), antes de comecar
+            self.log((tr("Blu-ray: a playlist %s tem %.1f GB: eles são copiados para o MKV e depois lidos de novo "
+                         "para conferir (num HD, uns %d min; num leitor de Blu-ray, bem mais).") if conferir else
+                      tr("Blu-ray: a playlist %s tem %.1f GB: eles são copiados para o MKV (num HD, uns %d min; num "
+                         "leitor de Blu-ray, bem mais).")) % (nome_pl, gb, max(1, int(round(minutos)))))
 
         def job(msg, prog, cancelar):
             try:
@@ -5169,6 +5218,49 @@ class Janela(QMainWindow):
         self._submeter(tr("Detectando o atraso (análise completa)"), job,
                        lambda res: self._aplicar_resultado([d], res, (d.arquivo, d.faixa)))
 
+    def acao_video_ref(self, *_):
+        """
+        1.8.3 (sugestao do BusterD): escolhe o VIDEO DE REFERENCIA da dublagem selecionada, um arquivo com a mesma
+        linha do tempo do audio dela (Dublagem.video_ref). Sem escolher nada, oferece tirar o que estava.
+        """
+        d = self._dub_atual()
+        if d is None or d.eh_musica():
+            return
+        atual = (d.video_ref or {}).get("arquivo")
+        caminho, _ = QFileDialog.getOpenFileName(
+            self, tr("Vídeo de referência da dublagem (a mesma linha do tempo do áudio dela)"),
+            os.path.dirname(atual or d.arquivo),
+            tr("Vídeos (*.mkv *.mp4 *.m2ts *.ts *.avi *.mov *.mpg *.mpeg *.vob *.webm *.wmv);;Todos os arquivos (*)"))
+        if not caminho:
+            if atual and QMessageBox.question(
+                    self, NOME_APP, tr("Tirar o vídeo de referência (%s) desta dublagem?") % os.path.basename(atual),
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+                d.video_ref = None
+                self.log(tr("Vídeo de referência tirado: %s") % d.nome)
+                self._atualizar_estado()
+            return
+        caminho = os.path.normpath(caminho)
+        try:
+            arq = core.sondar_arquivo(caminho)
+        except Exception as e:
+            self.erro(tr("Não consegui abrir o vídeo"), str(e))
+            return
+        v = core.video_principal(arq)
+        if v is None:
+            self.aviso(tr("Esse arquivo não tem vídeo (só uma capa ou nenhuma imagem)."))
+            return
+        d.video_ref = {"arquivo": caminho, "pos": v.pos}
+        dv = core.video_principal(self.film) if self.film else None
+        pf, pr = core.proporcao_em_numero(dv) if dv else None, core.proporcao_em_numero(v)
+        self.log(tr("Vídeo de referência de %s: %s (%dx%d, %s). Ele é usado em \"Sincronizar trecho por trecho\" para "
+                    "conferir as emendas grandes pela imagem; precisa começar junto com o áudio da dublagem.")
+                 % (d.nome, os.path.basename(caminho), v.largura, v.altura, v.proporcao or "?"))
+        if pf and pr and max(pf, pr) / min(pf, pr) >= core.video_mod.DIFERENCA_DE_PROPORCAO:
+            self.log(tr("   proporções diferentes (filme %.2f:1, referência %.2f:1): a imagem é comparada como "
+                        "pan&scan e como open matte, recortadas no centro; onde nenhuma prova, a emenda fica como o "
+                        "som achou.") % (pf, pr))
+        self._atualizar_estado()
+
     def acao_detectar_video(self, *_):
         d = self._dub_atual()
         if not (self.film and d) or self._ocupado() or d.eh_musica():     # (so no fluxo de dublagem)
@@ -5437,6 +5529,12 @@ class Janela(QMainWindow):
             self.log(tr("ATENÇÃO: o clipe e a música batem no ritmo, mas não deu para conferir pela forma de onda "
                         "(outra masterização muito diferente, ou velocidade corrigida mantendo o tom?). A sincronia "
                         "vale como aproximação e nenhum corte é proposto: confira de ouvido (F8)."))
+            if self.film is not None and (self.film.duracao or 0) >= FILME_LONGO_S:
+                # 1.8.3: num filme, um atraso so para tudo vira drift onde a edicao difere
+                self.log(tr("   Num filme isso é UM atraso para o filme inteiro: onde a edição for diferente, a "
+                            "sincronia escorrega. Para um filme no mesmo idioma, adicione a faixa como [A] Dublagem e "
+                            "use \"Sincronizar trecho por trecho\" (acha os cortes e afina cada trecho pela forma de "
+                            "onda)."))
             return
         self.log(tr("O clipe bate com a master em %.0f%% da música (conferido pela forma de onda; sobra %.1f ms).")
                  % (100.0 * rel.get("cobertura", 0.0), max(0.1, rel.get("resto_ms", 0.0))))
@@ -5671,9 +5769,11 @@ class Janela(QMainWindow):
             if r != QMessageBox.StandardButton.Yes:
                 return
 
+        video_ref = next((a.video_ref for a in alvos if getattr(a, "video_ref", None)), None)
+
         def job(msg, prog, cancelar):
             return core.mapear(caminho, ref, arquivo, faixa, atempo, centro_ms, grupos_ms, cancelar, msg, prog,
-                               fluxo_da_faixa=fluxo.DUBLAGEM)
+                               fluxo_da_faixa=fluxo.DUBLAGEM, video_ref=video_ref)
         self._submeter(tr("Sincronizando trecho por trecho"), job, lambda m: self._aplicar_mapa(alvos, m))
 
     def _aplicar_mapa(self, alvos, m):
@@ -7396,6 +7496,17 @@ def autoteste(destino=None):
         assert float(c0[int(np.argmax(v0))]) == 0.0
         return "copia PAL: %+.0f cents (esperado %+.1f)" % (pico, esperado)
 
+    def onda():
+        """1.8.3: o afinamento do mapa pela onda so aceita um degrau firme dos dois lados; proporcoes diferentes."""
+        al = core.alinhamento
+        t = [2.0 * k for k in range(30)]
+        assert len(al._niveis([(x, 0.010 if x < 30 else -0.030) for x in t])) == 2
+        assert len(al._niveis([(x, 0.0005 * x) for x in t])) == 1
+        hip = dict(core.video_mod.hipoteses_de_recorte(16 / 9.0, 4 / 3.0))
+        assert abs(hip["pan_scan"] - 4 / 3.0) < 1e-9 and abs(hip["open_matte"] - 16 / 9.0) < 1e-9, hip
+        assert mpls.etapa_legivel("pronto") == "" and mpls.estimativa_juncao(0)[0] == 0.0
+        return "degraus e recortes ok"
+
     def album():
         """1.8: o album: faixas seguidas no album e no video viram um pedaco so; cada musica e achada no video."""
         al = core.alinhamento
@@ -7487,6 +7598,7 @@ def autoteste(destino=None):
     passo("show", show)
     passo("tom", tom)
     passo("album", album)
+    passo("onda", onda)
     passo("video", video)
     passo("legendas", legendas)
     passo("audio-qt", lambda: "QtMultimedia " + ("ok" if TEM_AUDIO else "AUSENTE"))

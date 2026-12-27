@@ -61,7 +61,7 @@ import EternalDub_video as video_mod
 import EternalDub_legendas as legendas_mod
 import EternalDub_album as album_mod
 
-VERSAO_NUCLEO = "1.8.2"
+VERSAO_NUCLEO = "1.8.3"
 for _mod, _ver in ((da, "VERSAO_DETECTOR"), (musica, "VERSAO_MUSICA"), (alinhamento, "VERSAO_ALINHAMENTO"),
                    (video_mod, "VERSAO_VIDEO"), (legendas_mod, "VERSAO_LEGENDAS"),
                    (master, "VERSAO_MASTER"), (fluxo, "VERSAO_FLUXO"), (camadas, "VERSAO_CAMADAS"),
@@ -348,6 +348,39 @@ def proporcao_ffmpeg(p):
 def video_principal(arq):
     """A faixa de video de verdade (nao a capa embutida), ou None."""
     return next((f for f in arq.videos if not f.capa()), None)
+
+
+def proporcao_em_numero(faixa):
+    """1.8.3: a proporcao em que o video e mostrado (largura/altura, ex.: 1,778), ou None."""
+    p = normalizar_proporcao(getattr(faixa, "proporcao", "") or "")
+    if p:
+        try:
+            x, y = p.split(":")
+            return float(Fraction(x) / Fraction(y))
+        except (ValueError, ZeroDivisionError):
+            pass
+    if getattr(faixa, "largura", 0) and getattr(faixa, "altura", 0):
+        return faixa.largura / float(faixa.altura)
+    return None
+
+
+def video_de_referencia(ref):
+    """
+    1.8.3: (caminho, faixa de video) do VIDEO DE REFERENCIA de uma dublagem (Dublagem.video_ref: {"arquivo", "pos"})
+    ou None (sem referencia, arquivo sumido ou sem video). O video tem de estar na mesma linha do tempo do audio da
+    dublagem (o mesmo comeco): por exemplo, o video da captura de LD de onde o audio saiu.
+    """
+    if not ref or not ref.get("arquivo") or not os.path.isfile(ref["arquivo"]):
+        return None
+    try:
+        arq = _sondar_cache(ref["arquivo"])
+    except Exception:
+        return None
+    vs = [f for f in arq.videos if not f.capa()]
+    if not vs:
+        return None
+    pos = int(ref.get("pos", 0) or 0)
+    return ref["arquivo"], next((f for f in vs if f.pos == pos), vs[0])
 
 
 def conferir_proporcao(saida, pedida):
@@ -1220,7 +1253,8 @@ def cortes_dos_pedacos(pedacos, atempo):
 
 
 def mapear(film_caminho, film_pos, dub_caminho, dub_pos, atempo=1.0, centro_ms=None, grupos_ms=None,
-           cancelar=None, msg=None, prog=None, musica=False, fluxo_da_faixa=None, video=True, ao_vivo=False):
+           cancelar=None, msg=None, prog=None, musica=False, fluxo_da_faixa=None, video=True, ao_vivo=False,
+           onda=True, video_ref=None):
     """
     Sincronia POR TRECHOS, pelo FLUXO da faixa (o resultado leva "fluxo").
 
@@ -1235,6 +1269,10 @@ def mapear(film_caminho, film_pos, dub_caminho, dub_pos, atempo=1.0, centro_ms=N
                  acha os outros sozinho).
       video: 1.6.8: com video no filme e no arquivo da dublagem, as emendas grandes sao conferidas pela imagem
              (EternalDub_video): o quadro exato do corte. O resultado leva "video" (o relatorio).
+      onda: 1.8.3: cada pedaco afinado pela forma de onda (alinhamento.afinar_mapa_pela_onda); o resultado leva
+            "onda" (o relatorio, ou None).
+      video_ref: 1.8.3: (arquivo, faixa_de_video) de um VIDEO DE REFERENCIA da dublagem (a mesma linha do tempo dela,
+                 ex.: o video da captura de onde o audio saiu), usado no lugar do video do proprio arquivo dela.
     Devolve dict: pedacos [[ini_filme, fim_filme, ini_dub(tempo original)]], trechos, cortes, atempo,
     concordancia, silencio_s, removido_s, inicio_fora_s, fim_fora_s.
     """
@@ -1295,18 +1333,36 @@ def mapear(film_caminho, film_pos, dub_caminho, dub_pos, atempo=1.0, centro_ms=N
             "%+.1f s" % p["atraso"] for p in longe))
     m, r = da.mapa_com_velocidade(fa_, fb_, da.TAXA_AUDIO, r, centro_ms / 1000.0, energia=_energia_10ms(b),
                                   taxa_energia=100.0, dur_filme=dur_f, dur_dub=dur_d, alcance_s=alcance, msg=msg,
-                                  prog=lambda f: prog(65 + int(f * 34)), cancelar=cancelar, bandas=bandas)
+                                  prog=lambda f: prog(65 + int(f * (26 if onda else 34))), cancelar=cancelar,
+                                  bandas=bandas)
     atempo = 1.0 / r
     if not m["pedacos"]:
         raise RuntimeError(tr("O mapa por trechos não encontrou nenhum pedaço da dublagem dentro do filme."))
     pedacos = [[round(fi, 4), round(ff, 4), round(ui / r, 4)] for fi, ff, ui in m["pedacos"]]
+    # 1.8.3: cada pedaco afinado pela FORMA DE ONDA (mesmo idioma: a onda e a mesma; acha as diferencas de edicao de
+    # 1 ou 2 quadros que o mapa, em quadros de 20 ms e juntando ate 80 ms, nao ve). So com prova.
+    m["onda"] = None
+    if onda:
+        msg(tr("Afinando cada trecho pela forma de onda (diferenças de 1 ou 2 quadros; só onde a onda prova)..."))
+        pedacos, m["onda"] = alinhamento.afinar_mapa_pela_onda(
+            a.astype(np.float32) / 32768.0, b.astype(np.float32) / 32768.0, pedacos, atempo, da.SR_AUDIO, cancelar,
+            msg, lambda f: prog(91 + int(8 * f)))
+        atempo = float(m["onda"].get("atempo", atempo))         # (a velocidade fina, se a onda a corrigiu)
+        r = 1.0 / atempo
     m["video"] = []
     vf, vd = video_principal(fa), video_principal(fd)
+    arq_video_dub = dub_caminho
+    ref_v = video_de_referencia(video_ref)          # 1.8.3: outro arquivo com o video da fonte da dublagem
+    if ref_v is not None:
+        arq_video_dub, vd = ref_v
+        msg(tr("Vídeo de referência da dublagem: %s (precisa ter a mesma linha do tempo do áudio dela).")
+            % os.path.basename(arq_video_dub))
     if video and len(pedacos) > 1 and vf is not None and vd is not None:
         msg(tr("Conferindo as emendas grandes pela imagem (o vídeo do filme e o da fonte da dublagem)..."))
         try:
-            pedacos, m["video"] = video_mod.refinar_pedacos(da.FFMPEG, film_caminho, dub_caminho, pedacos, atempo,
-                                                            cancelar, msg, None, vf.pos, vd.pos)
+            pedacos, m["video"] = video_mod.refinar_pedacos(da.FFMPEG, film_caminho, arq_video_dub, pedacos, atempo,
+                                                            cancelar, msg, None, vf.pos, vd.pos,
+                                                            proporcao_em_numero(vf), proporcao_em_numero(vd))
         except video_mod.Cancelado:
             raise Cancelado()
         for linha in video_mod.descrever(m["video"]):
@@ -1946,6 +2002,11 @@ class Dublagem:
     #     cada uma comeca no album montado). Cada faixa e alinhada no video sozinha (com a velocidade dela); depois,
     #     capitulos com os nomes das musicas e o relatorio de quais musicas o video tem.
     album: dict = None
+    # --- 1.8.3: VIDEO DE REFERENCIA da dublagem ({"arquivo", "pos"}): um video com a MESMA linha do tempo do audio
+    #     dela (ex.: a captura de LD de onde o audio saiu, quando o audio veio num arquivo so de audio). A sincronia
+    #     por trechos confere as emendas grandes pela imagem dele (EternalDub_video), no lugar do video do proprio
+    #     arquivo da dublagem.
+    video_ref: dict = None
 
     def chave(self):
         return (os.path.abspath(self.arquivo), self.faixa)
@@ -1991,7 +2052,7 @@ class LegendaExterna:
         return (os.path.abspath(self.arquivo), self.faixa)
 
 
-PROJETO_VERSAO = 13       # 13: o album (Dublagem.album); 12: o show / ao vivo (Dublagem.ao_vivo);
+PROJETO_VERSAO = 14       # 14: o video de referencia (Dublagem.video_ref); 13: o album (Dublagem.album); 12: o show / ao vivo (Dublagem.ao_vivo);
 #                          11: a legenda dos trechos sem dublagem (Dublagem.legenda_trechos, LegendaExterna.trechos);
 #                          10: o audio original nos buracos da dublagem (preservar_original e companhia);
 #                           9: camadas (falas do clipe por cima da master);

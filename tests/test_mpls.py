@@ -175,6 +175,62 @@ class TestLer(unittest.TestCase):
         self.assertEqual(mp.traduzir("Pronto: x.mkv"), "Pronto: x.mkv")
 
 
+class TestListaComProgresso(unittest.TestCase):
+    """
+    1.8.3: (BusterD) abrir um .mpls "parecia travar". A busca dos .m2ts repetidos (mesmo tamanho -> 12 amostras ->
+    byte a byte) agora tem progresso e Cancelar, e da o MESMO resultado que o motor; a juncao conta as etapas.
+    """
+
+    def setUp(self):
+        i18n.definir("pt")
+        self.tmp = Path(tempfile.mkdtemp(prefix="eternaldub_bd_prog_"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.raiz = disco_de_mentira(self.tmp / "REPETIDOS")
+        st = self.raiz / "BDMV" / "STREAM"
+        dados = os.urandom(3 * mp.BLOCO_COMPARACAO + 12345)
+        (st / "00020.m2ts").write_bytes(dados)
+        (st / "00021.m2ts").write_bytes(dados)                       # o mesmo arquivo gravado duas vezes
+        outro = bytearray(dados)
+        outro[2 * mp.BLOCO_COMPARACAO + 7] ^= 0xFF                   # mesmo tamanho, as 12 amostras batem, 1 byte nao
+        (st / "00022.m2ts").write_bytes(bytes(outro))
+
+    def test_mesmo_resultado_que_o_motor_com_progresso(self):
+        disco, _ = mp.abrir(str(self.raiz))
+        self.addCleanup(mp.fechar, disco)
+        andamento, linhas = [], []
+        canon = mp.preparar_canonicos(disco, threading.Event(), linhas.append, andamento.append)
+        self.assertEqual(canon, {"00021": "00020"})
+        self.assertEqual(andamento[-1], 1.0)
+        self.assertEqual(andamento, sorted(andamento))               # so anda para a frente
+        self.assertTrue(any("00021.m2ts" in l for l in linhas), linhas)
+        outro, _ = mp.abrir(str(self.raiz))                          # o motor, sozinho, no mesmo disco
+        self.addCleanup(mp.fechar, outro)
+        self.assertEqual({n: outro.canonico(n) for n in ("00020", "00021", "00022")},
+                         {"00020": "00020", "00021": "00020", "00022": "00022"})
+        lista = mp.playlists(disco)
+        self.assertTrue(all("tamanho" in x for x in lista))
+        self.assertEqual(next(x for x in lista if x["nome"] == "00000")["tamanho"], (192 * 64) + (192 * 64 + 1))
+
+    def test_cancelar_de_verdade(self):
+        disco, _ = mp.abrir(str(self.raiz))
+        self.addCleanup(mp.fechar, disco)
+        ev = threading.Event()
+        ev.set()
+        with self.assertRaises(mp.Cancelado):
+            mp.playlists(disco, cancelar=ev)
+        self.assertTrue(issubclass(mp.Cancelado, da.Cancelado))      # a tarefa da janela o reconhece
+        self.assertFalse(hasattr(disco, "_canon"))                    # nada pela metade
+
+    def test_etapas_e_estimativa(self):
+        self.assertIn("00001.m2ts", mp.etapa_legivel("lendo 00001.m2ts"))
+        self.assertIn("conferindo", mp.etapa_legivel("conferindo").lower())
+        self.assertEqual(mp.etapa_legivel("pronto"), "")
+        gb, minutos = mp.estimativa_juncao(30e9, conferir=True)
+        self.assertAlmostEqual(gb, 30.0)
+        self.assertAlmostEqual(minutos, 30e9 * 2 / 120e6 / 60.0)
+        self.assertAlmostEqual(mp.estimativa_juncao(30e9, conferir=False)[1], minutos / 2)
+
+
 class TestStreamhash(unittest.TestCase):
     """
     1.7.0: o motor do EternalRemux 1.1.3 le os dois formatos do streamhash (a 1.1.2 so lia o antigo, e a ponte trocava
