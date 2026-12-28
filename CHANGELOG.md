@@ -1,5 +1,44 @@
 # Novidades / Changelog
 
+## 1.8.4
+
+**Português**
+
+Issue #1 no GitHub (gatsuslayer): "o programa não detecta direito as cenas extras de um DVD" ao juntar uma dublagem de VHS. A dublagem seguia tocando onde devia cortar e não se realinhava com o DVD depois. Pedido: comparar os quadros do DVD e do VHS.
+
+- **O problema.** Com a dublagem em outro idioma, o único som em comum é a trilha (música e efeitos). Numa cena extra longa e com pouca trilha, o mapa pelo som se perdia: num teste sintético de 15 min (cenas extras de 45 s, 12,5 s e 90 s; VHS 0,3% mais lento, com a velocidade oscilando ±15 ms, chiado e sem agudos), a 1.8.3 deixava a dublagem tocando em 181 dos 289 pontos das cenas extras, e pedaços iam para o lugar errado (até 90 s fora).
+- **Cortes achados pela imagem** (`EternalDub_imagem.py`, novo; o caminho é o da sincronia pela imagem do EternalFanEdit, adaptado a filmes inteiros). Com vídeo no filme e na fonte da dublagem (ou um vídeo de referência), a **Sincronização trecho por trecho** compara os dois vídeos quadro a quadro:
+  - os dois vídeos são lidos a 4 quadros/s em 64×48 cinza (ficam no cache: na segunda vez é instantâneo) e viram miniaturas de 16×12 sem tarjas, normalizadas (brilho, cor, resolução e compressão não importam); com proporções diferentes, pan&scan e open matte centrados (fica o que casa mais);
+  - quadros do filme a cada 2 s são procurados na dublagem inteira: os pares bem casados dão os atrasos que existem e a velocidade (a que junta os atrasos em grupos; PAL × NTSC, 0,1%, 0,3%...);
+  - um caminho de Viterbi com os atrasos e um estado "nenhum" (a dublagem não tem aquela imagem: a cena extra) decide, quadro a quadro, de onde vem cada pedaço; telas pretas e fades não contam;
+  - o atraso de cada trecho é medido de novo com todos os quadros, em janelas centradas em cortes de cena (no quadro), e a emenda sai do mesmo modelo de buraco do mapa pelo som; depois vêm o quadro exato (`EternalDub_video`) e a forma de onda, como antes.
+- **Som ou imagem.** O mapa pelo som também é feito. Os dois são medidos pela mesma conta na imagem (`pontuar`): o do som só perde quando o da imagem casa claramente mais quadros (≥ 8 pontos, ~5 s, e 1% a mais). Assim, no mesmo idioma (LD → Blu-ray) continua o mapa pelo som, preciso no milissegundo. Se o som não acha nada (sem correspondência), fica o da imagem. O Registro diz qual ficou e por quê.
+- Resultados (sintéticos de 15 min, a sincronia a cada 0,5 s):
+  - o caso do issue: todas as cenas extras com o áudio original no lugar (289 de 289), erro mediano 4,8 ms, máximo 17,6 ms (o VHS oscila ±15 ms);
+  - VHS PAL (+4,3%) em open matte, três cenas extras: 244 de 244, mediana 3,4 ms;
+  - mesmo idioma tipo LD → Blu-ray (1 quadro a menos, 5 s a menos): fica o mapa pelo som, 0,1 ms, como na 1.8.3;
+  - um vídeo que não tem nada a ver com o filme: "não casam", fica o som.
+  - Num filme de 2 h (assinaturas sintéticas): o caminho leva ~1 s, pico de 273 MB; o tempo de verdade é ler os vídeos (decodificar), só na primeira vez.
+- **Sincronização ▸ Cortes também pela imagem** (ligado; desligue para usar só o som). A mensagem de "sem correspondência confiável" passou a sugerir a sincronia por trechos quando há vídeo nos dois.
+- O cache da imagem (`*.img.npz` em `~/.eternaldub/cache`) sai junto em **Ferramentas ▸ Limpar cache de áudio**.
+- Autoteste do `.exe` com o passo `imagem`. Testes: 400 (eram 391): `tests/test_imagem.py` (cena extra de 20 s e o ponto exato; material que só a dublagem tem; tela preta no meio; velocidade com 3 cenas extras; a conta prefere o mapa certo; vídeos de verdade 16:9 × 4:3 pan&scan, 24 × 29,97 quadros/s, 0,3% mais lento; um vídeo sem nada a ver; o `mapear` do núcleo com a dublagem em outro idioma escolhe a imagem).
+
+**English**
+
+GitHub issue #1 (gatsuslayer): "the program does not properly detect the extra scenes of a DVD release" when adding a VHS dub. The dub kept playing where it should cut and didn't re-align with the DVD afterwards. Request: compare the frames of the DVD and the VHS.
+
+- **The problem.** With the dub in another language, the only sound in common is the soundtrack (music and effects). In a long extra scene with little soundtrack, the sound map got lost: in a 15-min synthetic test (extra scenes of 45 s, 12.5 s and 90 s; VHS 0.3% slower, speed wobbling ±15 ms, hiss and no treble), 1.8.3 left the dub playing in 181 of the 289 points inside the extra scenes, and pieces went to the wrong place (up to 90 s off).
+- **Cuts found by picture** (`EternalDub_imagem.py`, new; the path is EternalFanEdit's sync by picture, adapted to whole movies). With video in the movie and in the dub's source (or a reference video), **Sync section by section** compares the two videos frame by frame:
+  - both videos are read at 4 frames/s in 64×48 grey (kept in the cache: instant the second time) and become 16×12 thumbnails without bars, normalized (brightness, color, resolution and compression don't matter); with different aspect ratios, centered pan&scan and open matte (the one that matches more is kept);
+  - movie frames every 2 s are searched for in the whole dub: well-matched pairs give the delays that exist and the speed (the one that gathers the delays into groups; PAL × NTSC, 0.1%, 0.3%...);
+  - a Viterbi path over the delays plus a "none" state (the dub doesn't have that picture: the extra scene) decides, frame by frame, where each piece comes from; black screens and fades don't count;
+  - each section's delay is measured again with every frame, in windows centered on scene cuts (to the frame), and the splice comes from the same gap model as the sound map; then the exact frame (`EternalDub_video`) and the waveform, as before.
+- **Sound or picture.** The sound map is made too. Both are scored the same way on the picture (`pontuar`): the sound one only loses when the picture one clearly matches more frames (≥ 8 points, ~5 s, and 1% more). So in the same language (LD → Blu-ray) the sound map stays, millisecond-accurate. If the sound finds nothing (no match), the picture one is used. The Log says which one was kept and why.
+- Results (15-min synthetics, sync checked every 0.5 s): the issue's case: every extra scene with the original audio in place (289 of 289), median error 4.8 ms, max 17.6 ms (the VHS wobbles ±15 ms); PAL VHS (+4.3%) in open matte, three extra scenes: 244 of 244, median 3.4 ms; same language like LD → Blu-ray (1 frame missing, 5 s missing): the sound map stays, 0.1 ms, as in 1.8.3; an unrelated video: "they don't match", the sound stays. On a 2-hour movie (synthetic signatures) the path takes ~1 s, 273 MB peak; the real time is reading (decoding) the videos, only the first time.
+- **Sync ▸ Find cuts by picture too** (on; turn it off to use the sound only). The "no reliable match" message now suggests section sync when both have video.
+- The picture cache (`*.img.npz` in `~/.eternaldub/cache`) is removed by **Tools ▸ Clear audio cache** too.
+- `.exe` self-test with the `imagem` step. Tests: 400 (were 391): `tests/test_imagem.py`.
+
 ## 1.8.3
 
 **Português**

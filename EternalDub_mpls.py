@@ -44,7 +44,7 @@ except ImportError:                                          # pragma: no cover
     def N_(t):
         return t
 
-VERSAO_MPLS = "1.8.3"
+VERSAO_MPLS = "1.8.4"
 EXT_DISCO = (".iso", ".img", ".mpls")
 MINIMO_S = 30.0                    # playlist mais curta que isto (menu, aviso, vinheta) nao e recomendada
 

@@ -34,7 +34,7 @@ import re
 
 import numpy as np
 
-VERSAO_MUSICA = "1.8.3"
+VERSAO_MUSICA = "1.8.4"
 
 FORMAS = ("lin", "cos", "exp")     # linear, cosseno (suave nas pontas) e exponencial (reta em dB, ate -60 dB)
 NOMES_FORMAS = {"lin": "linear", "cos": "cosseno", "exp": "exponencial"}

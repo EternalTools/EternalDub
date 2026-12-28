@@ -27,7 +27,7 @@ import EternalDub_master as master
 import EternalDub_musica as musica
 from EternalDub_i18n import tr
 
-VERSAO_ALBUM = "1.8.3"
+VERSAO_ALBUM = "1.8.4"
 
 EXTENSOES = (".flac", ".wav", ".aif", ".aiff", ".wv", ".ape", ".alac", ".m4a", ".mp3", ".ogg", ".opus", ".wma",
              ".aac", ".mka", ".tak", ".tta")

@@ -52,7 +52,7 @@ import detectar_atraso as da
 import EternalDub_musica as musica
 import EternalDub_camadas as cam
 
-VERSAO_MASTER = "1.8.3"
+VERSAO_MASTER = "1.8.4"
 
 _KW = da._KW                       # sem janela preta no Windows
 SEM_PERDAS = ("flac", "alac", "ape", "wavpack", "tta", "tak", "pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be",

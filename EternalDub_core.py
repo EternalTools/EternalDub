@@ -58,12 +58,13 @@ import EternalDub_fluxo as fluxo
 import EternalDub_camadas as camadas
 import EternalDub_mpls as mpls
 import EternalDub_video as video_mod
+import EternalDub_imagem as imagem_mod
 import EternalDub_legendas as legendas_mod
 import EternalDub_album as album_mod
 
-VERSAO_NUCLEO = "1.8.3"
+VERSAO_NUCLEO = "1.8.4"
 for _mod, _ver in ((da, "VERSAO_DETECTOR"), (musica, "VERSAO_MUSICA"), (alinhamento, "VERSAO_ALINHAMENTO"),
-                   (video_mod, "VERSAO_VIDEO"), (legendas_mod, "VERSAO_LEGENDAS"),
+                   (video_mod, "VERSAO_VIDEO"), (imagem_mod, "VERSAO_IMAGEM"), (legendas_mod, "VERSAO_LEGENDAS"),
                    (master, "VERSAO_MASTER"), (fluxo, "VERSAO_FLUXO"), (camadas, "VERSAO_CAMADAS"),
                    (mpls, "VERSAO_MPLS")):
     if getattr(_mod, _ver, None) != VERSAO_NUCLEO:
@@ -799,7 +800,8 @@ def limpar_cache():
         _TRECHOS.clear()
     n = 0
     if CACHE_DIR.exists():
-        for f in list(CACHE_DIR.glob("*.s16")) + list(CACHE_DIR.glob("*.npy")) + list(CACHE_DIR.glob("*.part")):
+        for f in list(CACHE_DIR.glob("*.s16")) + list(CACHE_DIR.glob("*.npy")) + list(CACHE_DIR.glob("*.part")) + \
+                list(CACHE_DIR.glob("*.img.npz")):
             try:
                 f.unlink()
                 n += 1
@@ -1237,6 +1239,13 @@ def _um_atraso_basta(ped, atempo, r):
     return abs(max(0.0, aj) - fi) < 0.01 and abs(max(0.0, -aj) * float(atempo or 1.0) - di) < 0.01
 
 
+def _trechos_dos_pedacos(pedacos, atempo):
+    """1.8.4: os trechos [{ini, fim, atraso, boas, z}] (o formato do mapa pelo som) de pedacos montados."""
+    at = float(atempo or 1.0)
+    return [{"ini": float(fi), "fim": float(ff), "atraso": float(fi - di / at), "boas": 1, "z": 0.0}
+            for fi, ff, di in (p[:3] for p in pedacos)]
+
+
 def cortes_dos_pedacos(pedacos, atempo):
     """
     1.6.8: as emendas entre pedacos [[ini_filme, fim_filme, ini_dub], ...] (ini_dub no tempo original):
@@ -1254,7 +1263,7 @@ def cortes_dos_pedacos(pedacos, atempo):
 
 def mapear(film_caminho, film_pos, dub_caminho, dub_pos, atempo=1.0, centro_ms=None, grupos_ms=None,
            cancelar=None, msg=None, prog=None, musica=False, fluxo_da_faixa=None, video=True, ao_vivo=False,
-           onda=True, video_ref=None):
+           onda=True, video_ref=None, imagem=True):
     """
     Sincronia POR TRECHOS, pelo FLUXO da faixa (o resultado leva "fluxo").
 
@@ -1273,6 +1282,9 @@ def mapear(film_caminho, film_pos, dub_caminho, dub_pos, atempo=1.0, centro_ms=N
             "onda" (o relatorio, ou None).
       video_ref: 1.8.3: (arquivo, faixa_de_video) de um VIDEO DE REFERENCIA da dublagem (a mesma linha do tempo dela,
                  ex.: o video da captura de onde o audio saiu), usado no lugar do video do proprio arquivo dela.
+      imagem: 1.8.4: com video nos dois (ou video de referencia), os cortes tambem sao procurados PELA IMAGEM
+              (EternalDub_imagem); fica o mapa que a imagem apoia mais. O resultado leva "imagem" ({"escolha":
+              "som" | "imagem", "cobertura", "recorte", "trechos"}) ou nao leva nada (sem video, ou imagem=False).
     Devolve dict: pedacos [[ini_filme, fim_filme, ini_dub(tempo original)]], trechos, cortes, atempo,
     concordancia, silencio_s, removido_s, inicio_fora_s, fim_fora_s.
     """
@@ -1297,48 +1309,117 @@ def mapear(film_caminho, film_pos, dub_caminho, dub_pos, atempo=1.0, centro_ms=N
                           ao_progresso=lambda f, s: prog(int(f * 45)))[film_pos]
     b = carregar_completo(dub_caminho, [dub_pos], {dub_pos: cd}, fd.duracao, cancelar,
                           ao_progresso=lambda f, s: prog(45 + int(f * 15)))[dub_pos]
-    msg(tr("Medindo o atraso a cada segundo do filme..."))
-    fa_ = da.caracteristicas_audio(a.astype(np.float32) / 32768.0)
-    fb_ = da.caracteristicas_audio(b.astype(np.float32) / 32768.0)
-    if cancelar.is_set():
-        raise Cancelado()
-    if centro_ms is None:                      # sem deteccao antes: mede o atraso principal e a velocidade
-        res = da.analisar("audio", fa_, fb_, da.TAXA_AUDIO,
-                          _args_deteccao(dub_pos, min(len(a), len(b)) / da.SR_AUDIO))
-        if res["status"] == "BAIXA_CONFIANCA":
-            raise RuntimeError(tr("Não encontrei uma correspondência confiável entre a dublagem e o filme."))
-        atempo = 1.0 / (res["r"] * res["extra_r"])
-        centro_ms = res["atraso"] * 1000.0
-        grupos_ms = [g["atraso"] * 1000.0 for g in res["grupos"]]
-    r = 1.0 / float(atempo or 1.0)
-    alcance = da.MAPA_ALCANCE
-    if grupos_ms:                              # os trechos vistos na deteccao cabem na busca (ate 60 s)
-        alcance = min(60.0, max(alcance, max(abs(g - centro_ms) for g in grupos_ms) / 1000.0 + 5.0))
     dur_f = fa.fim_audio(film_pos) or len(a) / da.SR_AUDIO
     dur_d = len(b) / da.SR_AUDIO
-    # 1.6.8: censo dos atrasos da dublagem inteira (cortes de censura grandes, longe do atraso principal): o mapa
-    # passa a examinar tambem as faixas de atraso que o censo viu, venha a sincronia de onde vier (antes, sem os
-    # trechos da deteccao, so +-20 s em volta do atraso principal)
-    msg(tr("Procurando cortes grandes (trechos da dublagem muito longe do atraso principal)..."))
-    alc_censo = da.alcance_do_censo(dur_f, dur_d * r)
-    presentes = da.atrasos_presentes(fa_, da.reamostrar(fb_, r), da.TAXA_AUDIO, centro_ms / 1000.0, alc_censo,
-                                     cancelar=cancelar, prog=lambda f: prog(60 + int(f * 5)))
-    bandas = da.bandas_do_mapa(centro_ms / 1000.0, alcance, presentes)
-    janelas = max(1, int((dur_f - da.MAPA_JANELA) / da.MAPA_PASSO))
-    if len(bandas) > 1 and janelas * (bandas[-1][1] - bandas[0][0]) * da.TAXA_AUDIO <= da.MAPA_CELULAS_MAX:
-        bandas = [(bandas[0][0], bandas[-1][1])]             # cabe: um intervalo continuo so
-    longe = [p for p in presentes if abs(p["atraso"] - centro_ms / 1000.0) > alcance]
-    if longe:
-        msg(tr("   atrasos achados longe do principal: %s") % ", ".join(
-            "%+.1f s" % p["atraso"] for p in longe))
-    m, r = da.mapa_com_velocidade(fa_, fb_, da.TAXA_AUDIO, r, centro_ms / 1000.0, energia=_energia_10ms(b),
-                                  taxa_energia=100.0, dur_filme=dur_f, dur_dub=dur_d, alcance_s=alcance, msg=msg,
-                                  prog=lambda f: prog(65 + int(f * (26 if onda else 34))), cancelar=cancelar,
-                                  bandas=bandas)
-    atempo = 1.0 / r
-    if not m["pedacos"]:
-        raise RuntimeError(tr("O mapa por trechos não encontrou nenhum pedaço da dublagem dentro do filme."))
-    pedacos = [[round(fi, 4), round(ff, 4), round(ui / r, 4)] for fi, ff, ui in m["pedacos"]]
+    # 1.8.4: o mapa PELA IMAGEM (issue #1: DVD com cenas extras e dublagem de VHS sem elas). Com video no filme e na
+    # fonte da dublagem (ou um video de referencia), os dois videos sao comparados quadro a quadro
+    # (EternalDub_imagem). O mapa pelo som tambem e feito; fica o que a imagem apoia mais (a mesma conta para os
+    # dois): onde eles concordam, fica o do som (mais testado, preciso no milissegundo).
+    vf, vd = video_principal(fa), video_principal(fd)
+    arq_video_dub = dub_caminho
+    ref_v = video_de_referencia(video_ref)          # 1.8.3: outro arquivo com o video da fonte da dublagem
+    if ref_v is not None:
+        arq_video_dub, vd = ref_v
+        msg(tr("Vídeo de referência da dublagem: %s (precisa ter a mesma linha do tempo do áudio dela).")
+            % os.path.basename(arq_video_dub))
+    m_img = None
+    usar_imagem = bool(imagem) and vf is not None and vd is not None
+    p_som = (60, 65, 91 if onda else 99) if not usar_imagem else (75, 78, 91 if onda else 99)
+    if usar_imagem:
+        msg(tr("Procurando os cortes pela imagem (o vídeo do filme e o da fonte da dublagem, quadro a quadro)..."))
+        try:
+            dur_v_dub = _sondar_cache(arq_video_dub).duracao or dur_d
+            m_img = imagem_mod.mapa(da.FFMPEG, film_caminho, vf.pos, arq_video_dub, vd.pos, fa.duracao or dur_f,
+                                    dur_v_dub, proporcao_em_numero(vf), proporcao_em_numero(vd),
+                                    atempo if centro_ms is not None else None, CACHE_DIR, cancelar, msg,
+                                    lambda f: prog(60 + int(15 * f)))
+            if m_img["cobertura"] < imagem_mod.COBERTURA_MIN:
+                msg(tr("   a imagem da dublagem só aparece em %.0f%% do filme: fica o mapa pelo som.")
+                    % (100 * m_img["cobertura"]))
+                m_img = None
+        except imagem_mod.Cancelado:
+            raise Cancelado()
+        except imagem_mod.SemImagem as e:
+            msg(tr("   %s Fica o mapa pelo som.") % e)
+        except Exception as e:                       # um video que o FFmpeg nao le: fica o som
+            msg(tr("   a comparação pela imagem não deu (%s). Fica o mapa pelo som.") % resumo_erro(e))
+            m_img = None
+
+    def _pelo_som(atempo, centro_ms, grupos_ms):
+        msg(tr("Medindo o atraso a cada segundo do filme..."))
+        fa_ = da.caracteristicas_audio(a.astype(np.float32) / 32768.0)
+        fb_ = da.caracteristicas_audio(b.astype(np.float32) / 32768.0)
+        if cancelar.is_set():
+            raise Cancelado()
+        if centro_ms is None:                      # sem deteccao antes: mede o atraso principal e a velocidade
+            res = da.analisar("audio", fa_, fb_, da.TAXA_AUDIO,
+                              _args_deteccao(dub_pos, min(len(a), len(b)) / da.SR_AUDIO))
+            if res["status"] == "BAIXA_CONFIANCA":
+                raise RuntimeError(tr("Não encontrei uma correspondência confiável entre a dublagem e o filme."))
+            atempo = 1.0 / (res["r"] * res["extra_r"])
+            centro_ms = res["atraso"] * 1000.0
+            grupos_ms = [g["atraso"] * 1000.0 for g in res["grupos"]]
+        r = 1.0 / float(atempo or 1.0)
+        alcance = da.MAPA_ALCANCE
+        if grupos_ms:                              # os trechos vistos na deteccao cabem na busca (ate 60 s)
+            alcance = min(60.0, max(alcance, max(abs(g - centro_ms) for g in grupos_ms) / 1000.0 + 5.0))
+        dur_f = fa.fim_audio(film_pos) or len(a) / da.SR_AUDIO
+        dur_d = len(b) / da.SR_AUDIO
+        # 1.6.8: censo dos atrasos da dublagem inteira (cortes de censura grandes, longe do atraso principal): o mapa
+        # passa a examinar tambem as faixas de atraso que o censo viu, venha a sincronia de onde vier (antes, sem os
+        # trechos da deteccao, so +-20 s em volta do atraso principal)
+        msg(tr("Procurando cortes grandes (trechos da dublagem muito longe do atraso principal)..."))
+        alc_censo = da.alcance_do_censo(dur_f, dur_d * r)
+        presentes = da.atrasos_presentes(fa_, da.reamostrar(fb_, r), da.TAXA_AUDIO, centro_ms / 1000.0, alc_censo,
+                                         cancelar=cancelar, prog=lambda f: prog(p_som[0] + int(f * (p_som[1] - p_som[0]))))
+        bandas = da.bandas_do_mapa(centro_ms / 1000.0, alcance, presentes)
+        janelas = max(1, int((dur_f - da.MAPA_JANELA) / da.MAPA_PASSO))
+        if len(bandas) > 1 and janelas * (bandas[-1][1] - bandas[0][0]) * da.TAXA_AUDIO <= da.MAPA_CELULAS_MAX:
+            bandas = [(bandas[0][0], bandas[-1][1])]             # cabe: um intervalo continuo so
+        longe = [p for p in presentes if abs(p["atraso"] - centro_ms / 1000.0) > alcance]
+        if longe:
+            msg(tr("   atrasos achados longe do principal: %s") % ", ".join(
+                "%+.1f s" % p["atraso"] for p in longe))
+        m, r = da.mapa_com_velocidade(fa_, fb_, da.TAXA_AUDIO, r, centro_ms / 1000.0, energia=_energia_10ms(b),
+                                      taxa_energia=100.0, dur_filme=dur_f, dur_dub=dur_d, alcance_s=alcance, msg=msg,
+                                      prog=lambda f: prog(p_som[1] + int(f * (p_som[2] - p_som[1]))), cancelar=cancelar,
+                                      bandas=bandas)
+        atempo = 1.0 / r
+        if not m["pedacos"]:
+            raise RuntimeError(tr("O mapa por trechos não encontrou nenhum pedaço da dublagem dentro do filme."))
+        pedacos = [[round(fi, 4), round(ff, 4), round(ui / r, 4)] for fi, ff, ui in m["pedacos"]]
+        return m, pedacos, atempo, centro_ms
+
+    m = None
+    try:
+        m, pedacos, atempo, centro_ms = _pelo_som(atempo, centro_ms, grupos_ms)
+    except Cancelado:
+        raise
+    except RuntimeError as e:
+        if m_img is None:
+            raise
+        msg(tr("   pelo som não deu (%s): fica o mapa pela imagem.") % resumo_erro(e))
+    if m_img is not None:
+        escolha = "imagem"
+        if m is not None:
+            s_som = imagem_mod.pontuar(m_img["imagens"], pedacos, atempo)
+            s_img = imagem_mod.pontuar(m_img["imagens"], m_img["pedacos"], m_img["atempo"])
+            escolha = "imagem" if s_img - s_som > max(imagem_mod.VANTAGEM_MIN, 0.01 * abs(s_som)) else "som"
+            msg(tr("   a imagem apoia o mapa pelo som com %.0f pontos e o mapa pela imagem com %.0f.") % (s_som, s_img))
+        if escolha == "imagem":
+            pedacos, atempo = [list(x) for x in m_img["pedacos"]], float(m_img["atempo"])
+            if centro_ms is None:
+                centro_ms = 1000.0 * (pedacos[0][0] - pedacos[0][2] / atempo)
+            m = {"pedacos": pedacos, "concordancia": 100.0 * m_img["cobertura"], "janelas_confiaveis": 0,
+                 "janelas": 0, "deriva": 0.0, "deriva_ep": 0.0, "pontuacao": 0.0,
+                 "cortes": cortes_dos_pedacos(pedacos, atempo), "trechos": _trechos_dos_pedacos(pedacos, atempo)}
+            msg(tr("Cortes achados PELA IMAGEM: %d trecho(s); %.0f%% dos quadros do filme casam com a imagem da "
+                   "dublagem.") % (len(pedacos), 100 * m_img["cobertura"]))
+        else:
+            msg(tr("Fica o mapa pelo som (a imagem concorda com ele)."))
+        m["imagem"] = {"escolha": escolha, "cobertura": float(m_img["cobertura"]), "recorte": m_img["recorte"],
+                       "trechos": len(m_img["pedacos"])}
+    r = 1.0 / float(atempo)
     # 1.8.3: cada pedaco afinado pela FORMA DE ONDA (mesmo idioma: a onda e a mesma; acha as diferencas de edicao de
     # 1 ou 2 quadros que o mapa, em quadros de 20 ms e juntando ate 80 ms, nao ve). So com prova.
     m["onda"] = None
@@ -1350,13 +1431,6 @@ def mapear(film_caminho, film_pos, dub_caminho, dub_pos, atempo=1.0, centro_ms=N
         atempo = float(m["onda"].get("atempo", atempo))         # (a velocidade fina, se a onda a corrigiu)
         r = 1.0 / atempo
     m["video"] = []
-    vf, vd = video_principal(fa), video_principal(fd)
-    arq_video_dub = dub_caminho
-    ref_v = video_de_referencia(video_ref)          # 1.8.3: outro arquivo com o video da fonte da dublagem
-    if ref_v is not None:
-        arq_video_dub, vd = ref_v
-        msg(tr("Vídeo de referência da dublagem: %s (precisa ter a mesma linha do tempo do áudio dela).")
-            % os.path.basename(arq_video_dub))
     if video and len(pedacos) > 1 and vf is not None and vd is not None:
         msg(tr("Conferindo as emendas grandes pela imagem (o vídeo do filme e o da fonte da dublagem)..."))
         try:
@@ -1369,6 +1443,9 @@ def mapear(film_caminho, film_pos, dub_caminho, dub_pos, atempo=1.0, centro_ms=N
             msg(linha)
         if any(x["ok"] for x in m["video"]):
             m["cortes"] = cortes_dos_pedacos(pedacos, atempo)
+    if (m.get("imagem") or {}).get("escolha") == "imagem":       # 1.8.4: depois da onda e do quadro exato
+        m["cortes"] = cortes_dos_pedacos(pedacos, atempo)
+        m["trechos"] = _trechos_dos_pedacos(pedacos, atempo)
     ult = pedacos[-1]
     usado_fim = ult[2] + (ult[1] - ult[0]) / r
     m.update(pedacos=pedacos, atempo=float(atempo), centro_ms=float(centro_ms), fluxo=fluxo_da_faixa,

@@ -11,7 +11,7 @@ rem         Gerar_EXE.bat arquivo    -> a single dist\EternalDub.exe
 
 if /i "%~1"=="arquivo" set "ETERNALDUB_UM_ARQUIVO=1"
 
-for %%F in (EternalDub_gui.py EternalDub_core.py EternalDub_emendas.py EternalDub_audio.py EternalDub_musica.py EternalDub_alinhamento.py EternalDub_master.py EternalDub_fluxo.py EternalDub_camadas.py EternalDub_mpls.py EternalDub_video.py EternalDub_legendas.py EternalDub_album.py EternalDub_i18n.py detectar_atraso.py EternalRemux_bd.py EternalRemux_udf.py EternalRemux_core.py EternalDub.spec icone.png EternalDub.ico idiomas\en.json) do if not exist "%%F" (
+for %%F in (EternalDub_gui.py EternalDub_core.py EternalDub_emendas.py EternalDub_audio.py EternalDub_musica.py EternalDub_alinhamento.py EternalDub_master.py EternalDub_fluxo.py EternalDub_camadas.py EternalDub_mpls.py EternalDub_video.py EternalDub_imagem.py EternalDub_legendas.py EternalDub_album.py EternalDub_i18n.py detectar_atraso.py EternalRemux_bd.py EternalRemux_udf.py EternalRemux_core.py EternalDub.spec icone.png EternalDub.ico idiomas\en.json) do if not exist "%%F" (
   echo.
   echo  Falta o arquivo / Missing file: %%F
   echo  Coloque todos os arquivos do EternalDub na mesma pasta.

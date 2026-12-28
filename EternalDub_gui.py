@@ -69,10 +69,10 @@ except ImportError:                     # sem o arquivo de idiomas: avisa (em po
 
 # Os arquivos .py do EternalDub precisam ser da MESMA versao. Se a pasta tiver arquivos misturados
 # (ex.: "EternalDub_core (1).py" baixado ao lado do antigo), o programa avisa logo ao abrir.
-VERSAO_ARQUIVOS = "1.8.3"
+VERSAO_ARQUIVOS = "1.8.4"
 ARQUIVOS = ("EternalDub_gui.py", "EternalDub_core.py", "EternalDub_emendas.py", "EternalDub_audio.py",
             "EternalDub_musica.py", "EternalDub_alinhamento.py", "EternalDub_master.py", "EternalDub_fluxo.py",
-            "EternalDub_camadas.py", "EternalDub_mpls.py", "EternalDub_video.py", "EternalDub_legendas.py",
+            "EternalDub_camadas.py", "EternalDub_mpls.py", "EternalDub_video.py", "EternalDub_imagem.py", "EternalDub_legendas.py",
             "EternalDub_i18n.py", "EternalDub_album.py", "detectar_atraso.py",
             "EternalRemux_bd.py", "EternalRemux_udf.py", "EternalRemux_core.py")
 core = emendas = previa_audio = musica = fluxo = mpls = legendas_mod = album_mod = None
@@ -2456,6 +2456,16 @@ class Janela(QMainWindow):
                                          "pela imagem dele. Resolução diferente (SD x HD) não importa; com proporções "
                                          "diferentes (4:3 x 16:9) ele tenta pan&scan e open matte centrados e só "
                                          "usa a imagem onde ela prova"))
+        # 1.8.4 (issue #1): os cortes tambem procurados pela imagem (com video no filme e na fonte da dublagem)
+        self.a_mapa_imagem = QAction(tr("Cortes também pela imagem"), self)
+        self.a_mapa_imagem.setCheckable(True)
+        self.a_mapa_imagem.setChecked(str(self.cfg.value("mapa_imagem", "true")).lower() != "false")
+        self.a_mapa_imagem.setToolTip(ui_dica(tr(
+            "Na sincronia por trechos, com vídeo no filme e na fonte da dublagem (ou um vídeo de referência), os dois "
+            "vídeos são comparados quadro a quadro para achar as cenas que só um deles tem (ex.: as cenas extras de "
+            "um DVD que o VHS dublado não tem). Fica o mapa que a imagem apoia mais: o do som ou o da imagem. A "
+            "imagem dos dois vídeos é lida uma vez e fica guardada")))
+        self.a_mapa_imagem.toggled.connect(lambda v: self.cfg.setValue("mapa_imagem", "true" if v else "false"))
         self.a_fita = self._acao(tr("Medir a velocidade da fita no clipe (VHS)"), self.acao_fita, None, None,
                                  tr("Mede como a velocidade da fita variou ao longo da música, para a música em alta "
                                     "qualidade acompanhar"))
@@ -2540,8 +2550,8 @@ class Janela(QMainWindow):
         m.addSeparator()
         m.addAction(self.a_add_leg)
         m = mb.addMenu(tr("Sincronização"))
-        for a in (self.a_det, self.a_det_arq, self.a_det_completo, self.a_det_vid, self.a_mapa, self.a_video_ref,
-                  self.a_pontas, self.a_fita, self.a_camadas):
+        for a in (self.a_det, self.a_det_arq, self.a_det_completo, self.a_det_vid, self.a_mapa, self.a_mapa_imagem,
+                  self.a_video_ref, self.a_pontas, self.a_fita, self.a_camadas):
             m.addAction(a)
         m.addSeparator()
         m.addAction(self.a_leg_trechos)            # 1.6.9
@@ -3129,6 +3139,7 @@ class Janela(QMainWindow):
         self.a_det_arq.setEnabled(tem_film and tem_dub and not ocupado)
         self.a_det_vid.setEnabled(tem_film and tem_dub and not ocupado and not eh_musica)
         self.a_video_ref.setEnabled(tem_film and tem_dub and not ocupado and not eh_musica)
+        self.a_mapa_imagem.setEnabled(not ocupado)
         self.a_pontas.setEnabled(tem_film and eh_musica and not ocupado)
         self.a_fita.setEnabled(tem_film and eh_musica and not ocupado)
         for w in (self.lbl_fita_tit, self.caixa_fita):
@@ -5333,6 +5344,8 @@ class Janela(QMainWindow):
                           " - 'Detectar usando outra faixa do arquivo' (ex.: a faixa em inglês da mesma fonte);\n"
                           " - 'Detectar lendo os arquivos inteiros (lento)';\n"
                           " - 'Detectar pelo vídeo';\n"
+                          " - 'Sincronizar trecho por trecho' (com vídeo no filme e na dublagem, ele também acha os "
+                          "cortes pela imagem);\n"
                           " - ou arraste a faixa laranja na onda para alinhar na mão."))
             return
         if show:                                    # 1.7: show: aplica o que a onda provou e resume
@@ -5385,7 +5398,8 @@ class Janela(QMainWindow):
                    "Sincronizar trecho por trecho (recomendado): o EternalDub mede o atraso a cada segundo e monta a "
                    "dublagem pedaço por pedaço. Onde a dublagem não tem um pedaço do filme (censura, corte "
                    "diferente) entra o áudio original do filme, no lugar exato; onde ela tem algo que não existe no "
-                   "filme, esse pedaço sai. Com vídeo nos dois arquivos, cada corte grande é conferido pela imagem. "
+                   "filme, esse pedaço sai. Com vídeo nos dois arquivos, os cortes também são procurados pela imagem "
+                   "(as cenas que só um dos dois tem) e cada corte grande é conferido nela. "
                    "Só a dublagem vira FLAC (sem perdas); o filme não é tocado."))
             b_mapa = ui_botao(box.addButton(tr("Por trechos ★"), QMessageBox.ButtonRole.AcceptRole),
                               tr("Sincronizar trecho por trecho"))
@@ -5773,7 +5787,8 @@ class Janela(QMainWindow):
 
         def job(msg, prog, cancelar):
             return core.mapear(caminho, ref, arquivo, faixa, atempo, centro_ms, grupos_ms, cancelar, msg, prog,
-                               fluxo_da_faixa=fluxo.DUBLAGEM, video_ref=video_ref)
+                               fluxo_da_faixa=fluxo.DUBLAGEM, video_ref=video_ref,
+                               imagem=self.a_mapa_imagem.isChecked())
         self._submeter(tr("Sincronizando trecho por trecho"), job, lambda m: self._aplicar_mapa(alvos, m))
 
     def _aplicar_mapa(self, alvos, m):
@@ -5807,6 +5822,11 @@ class Janela(QMainWindow):
                   (tr("Trechos do filme que a dublagem não tem (vai o áudio original): %.1f s") if com_original
                    else tr("Silêncio inserido no total: %.1f s")) % sil_total,
                   tr("Dublagem removida no total: %.1f s") % rem_total]
+        img = m.get("imagem")
+        if img:                                     # 1.8.4: o mapa pela imagem
+            resumo.append(tr("Cortes achados pela imagem (%.0f%% do filme casa com a imagem da dublagem)") %
+                          (100 * img["cobertura"]) if img["escolha"] == "imagem" else
+                          tr("Cortes achados pelo som (a imagem concordou)"))
         feitas = [x for x in m.get("video") or [] if x.get("ok")]
         if m.get("video"):
             resumo.append(tr("Emendas conferidas pela imagem: %d de %d") % (len(feitas), len(m["video"])))
@@ -7507,6 +7527,28 @@ def autoteste(destino=None):
         assert mpls.etapa_legivel("pronto") == "" and mpls.estimativa_juncao(0)[0] == 0.0
         return "degraus e recortes ok"
 
+    def imagem():
+        """1.8.4: o mapa pela imagem: um filme com uma cena de 20 s que a dublagem nao tem (assinaturas sinteticas)."""
+        im = core.imagem_mod
+        rs = np.random.RandomState(4)
+        F = rs.randn(480, 192).astype(np.float32)
+        F /= np.linalg.norm(F, axis=1, keepdims=True)
+        tf = np.arange(480) / im.TAXA
+        D = np.concatenate([F[:160], F[240:]])
+        td = np.arange(len(D)) / im.TAXA
+        lf, ld = np.zeros(len(F), bool), np.zeros(len(D), bool)
+        t1, t2, s1, s2 = im.amostras(F, lf, tf, D, ld, td)
+        a = im.velocidade(t1, t2)
+        assert a is not None and abs(a - 1.0) < 1e-3, a
+        x = im.Imagens(tf, F, lf, td, D, ld, None, "igual", a, 0.5, None, None)
+        L, vivo = im.colunas([g["atraso"] for g in im.grupos(t1, t2, a)], 0.0)
+        js = im.caminho(x.F, x.lf, x.gi, x.Dg, x.ldg, L, vivo, x.tau)
+        tr_ = im.trechos_do_caminho(js, L, x.F, x.lf, x.gi, x.Dg, x.ldg, x.tau)
+        assert [round(t["atraso"], 2) for t in tr_] == [0.0, 20.0], tr_
+        t, delta = im.ponto_da_emenda(x.F, x.lf, x.tf, x.gi, x.Dg, x.ldg, x.tau, tr_[0], tr_[1])
+        assert abs(t - 40.0) < 1e-6 and abs(delta - 20.0) < 1e-6, (t, delta)
+        return "cena extra de 20 s achada em %.2f s" % t
+
     def album():
         """1.8: o album: faixas seguidas no album e no video viram um pedaco so; cada musica e achada no video."""
         al = core.alinhamento
@@ -7599,6 +7641,7 @@ def autoteste(destino=None):
     passo("tom", tom)
     passo("album", album)
     passo("onda", onda)
+    passo("imagem", imagem)
     passo("video", video)
     passo("legendas", legendas)
     passo("audio-qt", lambda: "QtMultimedia " + ("ok" if TEM_AUDIO else "AUSENTE"))
