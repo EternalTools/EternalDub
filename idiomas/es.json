@@ -1275,8 +1275,18 @@
   "Nenhum trecho da imagem da dublagem foi achado no filme.": "No se encontró en la película ningún tramo de la imagen del doblaje.",
   "Não deu para ler a imagem de %s.": "No se pudo leer la imagen de %s.",
   "   proporções diferentes: a imagem é comparada como %s.": "   proporciones distintas: la imagen se compara como %s.",
-  "pan&scan (o meio da imagem mais larga)": "pan&scan (el centro de la imagen más ancha)",
   "open matte (sem o alto e o baixo da imagem mais alta)": "open matte (sin la parte de arriba y de abajo de la imagen más alta)",
-  "   velocidade afinada nos quadros: x%.6f -> x%.6f.": "   velocidad afinada en los fotogramas: x%.6f -> x%.6f."
+  "   velocidade afinada nos quadros: x%.6f -> x%.6f.": "   velocidad afinada en los fotogramas: x%.6f -> x%.6f.",
+  "Cenas em outra ordem na dublagem: %d": "Escenas en otro orden en el doblaje: %d",
+  "Pontos com cenas diferentes no filme e na dublagem: %d": "Puntos con escenas distintas en la película y en el doblaje: %d",
+  "outra ordem": "otro orden",
+  "   emenda em %s: a dublagem volta %.1f s (a cena está em outra ordem na dublagem)": "   empalme en %s: el doblaje retrocede %.1f s (la escena está en otro orden en el doblaje)",
+  "   emenda em %s: a dublagem avança %.1f s (a cena está em outra ordem na dublagem)": "   empalme en %s: el doblaje avanza %.1f s (la escena está en otro orden en el doblaje)",
+  "a dublagem volta %.1f s (a cena está em outra ordem na dublagem)": "el doblaje retrocede %.1f s (la escena está en otro orden en el doblaje)",
+  "a dublagem avança %.1f s (a cena está em outra ordem na dublagem)": "el doblaje avanza %.1f s (la escena está en otro orden en el doblaje)",
+  "   %d cena(s) em outra ordem na dublagem: cada uma vai para o lugar dela no filme.": "   %d escena(s) en otro orden en el doblaje: cada una va a su lugar en la película.",
+  "   %d ponto(s) em que o filme e a dublagem têm cenas diferentes: ali a dublagem não entra.": "   %d punto(s) en que la película y el doblaje tienen escenas distintas: ahí el doblaje no entra.",
+  "pan&scan (um pedaço da imagem mais larga)": "pan&scan (una parte de la imagen más ancha)",
+  "   o recorte é procurado em %d posições, da esquerda à direita (num pan&scan ele segue a cena).": "   el recorte se busca en %d posiciones, de izquierda a derecha (en un pan&scan sigue la escena)."
  }
 }

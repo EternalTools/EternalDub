@@ -54,6 +54,7 @@ import detectar_atraso as da
 import EternalDub_musica as musica
 import EternalDub_alinhamento as alinhamento
 import EternalDub_master as master
+import EternalDub_emendas as emendas_mod
 import EternalDub_fluxo as fluxo
 import EternalDub_camadas as camadas
 import EternalDub_mpls as mpls
@@ -62,7 +63,7 @@ import EternalDub_imagem as imagem_mod
 import EternalDub_legendas as legendas_mod
 import EternalDub_album as album_mod
 
-VERSAO_NUCLEO = "1.8.4"
+VERSAO_NUCLEO = "1.8.5"
 for _mod, _ver in ((da, "VERSAO_DETECTOR"), (musica, "VERSAO_MUSICA"), (alinhamento, "VERSAO_ALINHAMENTO"),
                    (video_mod, "VERSAO_VIDEO"), (imagem_mod, "VERSAO_IMAGEM"), (legendas_mod, "VERSAO_LEGENDAS"),
                    (master, "VERSAO_MASTER"), (fluxo, "VERSAO_FLUXO"), (camadas, "VERSAO_CAMADAS"),
@@ -1249,15 +1250,21 @@ def _trechos_dos_pedacos(pedacos, atempo):
 def cortes_dos_pedacos(pedacos, atempo):
     """
     1.6.8: as emendas entre pedacos [[ini_filme, fim_filme, ini_dub], ...] (ini_dub no tempo original):
-    [{"t", "delta", "silencio", "remocao"}] (s, tempo do filme; remocao no tempo esticado da dublagem).
+    [{"t", "delta", "silencio", "remocao"}] (s, tempo do filme; remocao no tempo esticado da dublagem). 1.8.5: "ordem" =
+    "volta" (a dublagem volta "salto_s" segundos: uma cena em outra ordem), "avanca" (pula um pedaco que toca em outro
+    lugar do filme; nada sai) ou "".
     """
     at = float(atempo or 1.0)
     out = []
-    for A, B in zip(pedacos, pedacos[1:]):
+    if len(pedacos) < 2:
+        return out
+    ordem = emendas_mod.MapaEditavel.de_trechos(pedacos, at).saltos()
+    for A, B, o in zip(pedacos, pedacos[1:], ordem):
         dA, dB = A[0] - A[2] / at, B[0] - B[2] / at
         fim_dub_a = A[2] / at + (A[1] - A[0])
         out.append({"t": float(A[1]), "delta": float(dB - dA), "silencio": float(max(0.0, B[0] - A[1])),
-                    "remocao": float(max(0.0, B[2] / at - fim_dub_a)), "lo": float(A[1]), "hi": float(B[0])})
+                    "remocao": 0.0 if o else float(max(0.0, B[2] / at - fim_dub_a)), "lo": float(A[1]),
+                    "hi": float(B[0]), "ordem": o, "salto_s": float(abs(B[2] / at - fim_dub_a)) if o else 0.0})
     return out
 
 
@@ -1417,8 +1424,13 @@ def mapear(film_caminho, film_pos, dub_caminho, dub_pos, atempo=1.0, centro_ms=N
                    "dublagem.") % (len(pedacos), 100 * m_img["cobertura"]))
         else:
             msg(tr("Fica o mapa pelo som (a imagem concorda com ele)."))
+        if escolha == "imagem" and m_img["movidas"]:                 # 1.8.5
+            msg(tr("   %d cena(s) em outra ordem na dublagem: cada uma vai para o lugar dela no filme.") % m_img["movidas"])
+        if escolha == "imagem" and m_img["trocadas"]:
+            msg(tr("   %d ponto(s) em que o filme e a dublagem têm cenas diferentes: ali a dublagem não entra.")
+                % m_img["trocadas"])
         m["imagem"] = {"escolha": escolha, "cobertura": float(m_img["cobertura"]), "recorte": m_img["recorte"],
-                       "trechos": len(m_img["pedacos"])}
+                       "trechos": len(m_img["pedacos"]), "movidas": m_img["movidas"], "trocadas": m_img["trocadas"]}
     r = 1.0 / float(atempo)
     # 1.8.3: cada pedaco afinado pela FORMA DE ONDA (mesmo idioma: a onda e a mesma; acha as diferencas de edicao de
     # 1 ou 2 quadros que o mapa, em quadros de 20 ms e juntando ate 80 ms, nao ve). So com prova.
@@ -1436,7 +1448,9 @@ def mapear(film_caminho, film_pos, dub_caminho, dub_pos, atempo=1.0, centro_ms=N
         try:
             pedacos, m["video"] = video_mod.refinar_pedacos(da.FFMPEG, film_caminho, arq_video_dub, pedacos, atempo,
                                                             cancelar, msg, None, vf.pos, vd.pos,
-                                                            proporcao_em_numero(vf), proporcao_em_numero(vd))
+                                                            proporcao_em_numero(vf), proporcao_em_numero(vd),
+                                                            imagem_mod.FRACOES if m_img is not None and
+                                                            m_img["imagens"].F.ndim == 3 else None)
         except video_mod.Cancelado:
             raise Cancelado()
         for linha in video_mod.descrever(m["video"]):
@@ -1446,12 +1460,11 @@ def mapear(film_caminho, film_pos, dub_caminho, dub_pos, atempo=1.0, centro_ms=N
     if (m.get("imagem") or {}).get("escolha") == "imagem":       # 1.8.4: depois da onda e do quadro exato
         m["cortes"] = cortes_dos_pedacos(pedacos, atempo)
         m["trechos"] = _trechos_dos_pedacos(pedacos, atempo)
-    ult = pedacos[-1]
-    usado_fim = ult[2] + (ult[1] - ult[0]) / r
+    usado_fim = max(p[2] + (p[1] - p[0]) / r for p in pedacos)
     m.update(pedacos=pedacos, atempo=float(atempo), centro_ms=float(centro_ms), fluxo=fluxo_da_faixa,
-             silencio_s=float(sum(c["delta"] for c in m["cortes"] if c["delta"] > 0)),
-             removido_s=float(-sum(c["delta"] for c in m["cortes"] if c["delta"] < 0)),
-             inicio_fora_s=float(pedacos[0][2]), fim_fora_s=float(max(0.0, dur_d - usado_fim)))
+             silencio_s=float(sum(c.get("silencio", max(0.0, c["delta"])) for c in m["cortes"])),
+             removido_s=float(sum(c.get("remocao", max(0.0, -c["delta"])) for c in m["cortes"])),
+             inicio_fora_s=float(min(p[2] for p in pedacos)), fim_fora_s=float(max(0.0, dur_d - usado_fim)))
     prog(100)
     return m
 
@@ -2433,7 +2446,9 @@ class MontadorPedacos:
                    rampas de 8 ms das emendas no meio); o Preenchedor soma o original no complemento. Com ele, um
                    pedaco depois de um buraco sempre ganha a subida de 8 ms (o original cruza com a dublagem) e
                    completar() segue com o original depois do fim da dublagem.
-    Cada emenda ganha um cruzamento de 8 ms (sem estalos) e a dublagem nunca volta no tempo. Um pedaco que comeca
+    Cada emenda ganha um cruzamento de 8 ms (sem estalos). 1.8.5: um pedaco pode vir de ANTES do ponto em que a leitura
+    esta (uma cena em outra ordem na dublagem): a leitura continua uma so, e as amostras que um pedaco mais adiante vai
+    pedir de volta ficam guardadas num arquivo temporario quando passam (exatas, amostra por amostra). Um pedaco que comeca
     na PRIMEIRA amostra da faixa nao ganha a subida de 8 ms (1.6): o comeco da propria faixa ja e um comeco.
     """
 
@@ -2459,9 +2474,69 @@ class MontadorPedacos:
         x = (np.arange(F, dtype=np.float32) + 0.5) / F
         self.F = F
         self.sobe, self.desce = np.sin(0.5 * np.pi * x)[:, None], np.cos(0.5 * np.pi * x)[:, None]
+        # 1.8.5: a posicao (na entrada) da proxima amostra a usar, e o que guardar para quando a dublagem volta
+        self.cursor = 0
+        self.recuo = max(1, int(round(emendas_mod.MIN_VOLTA * self.sr)))   # menos que isto e arredondamento
+        self.guardados = self._faixas_a_guardar()
+
+    def _faixas_a_guardar(self):
+        """[{"a", "b", "f"}]: as faixas da entrada que um pedaco usa depois de a leitura ja ter passado por elas."""
+        faixas, pos = [], 0
+        fins = np.maximum.accumulate([i0 + o1 - o0 for o0, o1, i0 in self.P] or [0])
+        if not any(p[2] <= fim - self.recuo for p, fim in zip(self.P[1:], fins)):
+            return []                                  # a dublagem so anda para a frente
+        for o0, o1, i0 in self.P:
+            fim = i0 + (o1 - o0) + self.F              # (F: o cruzamento da emenda tambem le o que vem depois)
+            if i0 < pos:
+                faixas.append([max(0, i0), min(pos, fim)])
+            pos = max(pos, fim)
+        juntas = []
+        for a, b in sorted(faixas):
+            if juntas and a <= juntas[-1][1]:
+                juntas[-1][1] = max(juntas[-1][1], b)
+            else:
+                juntas.append([a, b])
+        return [{"a": a, "b": b, "f": tempfile.SpooledTemporaryFile(32 << 20)} for a, b in juntas]
+
+    def _guardado(self, pos):
+        return next((g for g in self.guardados if g["a"] <= pos < g["b"]), None)
+
+    def _ler(self, n):
+        """As proximas n amostras a partir do cursor (menos so no fim da dublagem): guardadas ou lidas agora."""
+        if self.cursor >= self.entrada:
+            x = self._ler_entrada(n)
+            self.cursor = self.entrada
+            return x
+        partes = []
+        while n > 0 and self.cursor < self.entrada:
+            g = self._guardado(self.cursor)
+            if g is None:                              # (nao acontece: tudo o que volta foi planejado)
+                self.cursor = self.entrada
+                break
+            k, q = min(n, g["b"] - self.cursor, self.entrada - self.cursor), 4 * self.C
+            g["f"].seek((self.cursor - g["a"]) * q)
+            partes.append(np.frombuffer(g["f"].read(k * q), dtype="<f4").reshape(-1, self.C))
+            self.cursor += k
+            n -= k
+        if n > 0 and not self.fim:
+            partes.append(self._ler_entrada(n))
+            self.cursor = self.entrada
+        return np.concatenate(partes) if partes else np.zeros((0, self.C), np.float32)
+
+    def _ir_para(self, i0):
+        """Leva o cursor ate a amostra i0 da entrada. Devolve quantas amostras faltam (ja passaram e nao ha guardadas)."""
+        if i0 < self.entrada:
+            if self._guardado(i0) is not None:
+                self.cursor = i0
+                return 0
+            self.cursor = self.entrada
+            return self.entrada - i0
+        self._pular(i0 - self.entrada)
+        self.cursor = self.entrada
+        return 0
 
     # ---- entrada e saida
-    def _ler(self, n):
+    def _ler_entrada(self, n):
         nb = n * 4 * self.C
         dados = bytearray()
         while len(dados) < nb:
@@ -2471,6 +2546,12 @@ class MontadorPedacos:
                 break
             dados += parte
         k = len(dados) // (4 * self.C)
+        for g in self.guardados:                       # 1.8.5: o que um pedaco mais adiante vai pedir de volta
+            a, b = max(g["a"], self.entrada), min(g["b"], self.entrada + k)
+            if b > a:
+                q = 4 * self.C
+                g["f"].seek((a - g["a"]) * q)
+                g["f"].write(bytes(dados[(a - self.entrada) * q:(b - self.entrada) * q]))
         self.entrada += k
         return np.frombuffer(bytes(dados[:k * 4 * self.C]), dtype="<f4").reshape(k, self.C)
 
@@ -2502,7 +2583,7 @@ class MontadorPedacos:
 
     def _pular(self, n):
         while n > 0 and not self.fim:
-            n -= len(self._ler(min(n, self.bloco)))
+            n -= len(self._ler_entrada(min(n, self.bloco)))
 
     # ---- montagem
     def executar(self):
@@ -2518,18 +2599,20 @@ class MontadorPedacos:
             elif o0 < self.saida:                  # (arredondamentos) nunca volta no tempo
                 i0 += self.saida - o0
                 o0 = self.saida
-            if i0 > self.entrada:
-                self._pular(i0 - self.entrada)
-            elif i0 < self.entrada:                # a dublagem nunca volta: o que ja passou vira silencio
-                self._silencio(self.entrada - i0)
-                o0 += self.entrada - i0
-            if self.fim or o1 <= o0:
+            falta = self._ir_para(i0)              # (arredondamentos: o que ja passou vira silencio)
+            if falta:
+                self._silencio(falta)
+                o0 += falta
+            if (self.fim and self.cursor >= self.entrada) or o1 <= o0:
+                if self.guardados:                 # 1.8.5: um pedaco mais adiante ainda pode vir do que foi guardado
+                    continue
                 break
             n = o1 - o0
             prox = P[k + 1] if k + 1 < len(P) else None
-            emenda_direta = prox is not None and prox[0] == o1 and prox[2] - (self.entrada + n) >= F
+            emenda_direta = prox is not None and prox[0] == o1 and (
+                prox[2] - (self.cursor + n) >= F or prox[2] <= self.cursor + n - self.recuo)
             # a primeira amostra da faixa: sem subida (1.6.8: com o original antes, sobe sempre)
-            do_comeco = self.entrada == 0 and cauda is None and (not com_env or self.saida == 0)
+            do_comeco = self.cursor == 0 and cauda is None and (not com_env or self.saida == 0)
             feitos = 0
             while feitos < n:
                 y = self._ler(min(self.bloco, n - feitos)).copy()
@@ -2553,8 +2636,12 @@ class MontadorPedacos:
                 self._escrever(y, env)
             if emenda_direta and feitos >= n:
                 cauda = self._ler(F).copy()        # o que vem logo depois (vai sair): so para o cruzamento
+                if len(cauda) < F and self.guardados:                    # (a dublagem acabou ali e o proximo volta)
+                    cauda = np.concatenate([cauda, np.zeros((F - len(cauda), self.C), np.float32)])
         if cauda is not None:
             self._escrever(cauda * desce[:len(cauda)], desce[:len(cauda), 0])
+        for g in self.guardados:
+            g["f"].close()
 
     def completar(self, ate):
         """
@@ -3611,7 +3698,7 @@ def descrever_montagem(i, d, rel):
 
 def fmt_tempo_curto(s):
     """0:04.2 (minutos:segundos com um decimo)."""
-    s = max(0.0, float(s))
+    s = round(max(0.0, float(s)), 1)               # (antes de separar os minutos: 119,96 s e 2:00.0, nao 1:60.0)
     m = int(s // 60)
     return "%d:%04.1f" % (m, s - 60 * m)
 

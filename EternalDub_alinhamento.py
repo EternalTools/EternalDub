@@ -53,7 +53,7 @@ import detectar_atraso as da
 import EternalDub_musica as musica
 from EternalDub_i18n import tr
 
-VERSAO_ALINHAMENTO = "1.8.4"
+VERSAO_ALINHAMENTO = "1.8.5"
 
 SR = da.SR_AUDIO                 # 8000 Hz: o audio leve de analise
 TAXA = da.TAXA_AUDIO             # 50 quadros de caracteristicas por segundo (20 ms)

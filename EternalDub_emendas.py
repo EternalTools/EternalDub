@@ -15,7 +15,8 @@ proximo comeca. Aqui o mapa vira um modelo que se edita pelo que importa para o 
 
 Regras que o modelo garante (a prioridade do projeto e a precisao dos tempos):
   * mover uma emenda NUNCA muda o alinhamento de nenhum pedaco: so muda onde a troca acontece;
-  * a dublagem nunca volta no tempo, e nenhum trecho fica menor que MIN_TRECHO;
+  * a dublagem so volta no tempo numa VOLTA (1.8.5: uma cena que esta em outra ordem na dublagem: remocao negativa), e
+    nenhum trecho fica menor que MIN_TRECHO;
   * um mapa que nao foi editado volta IDENTICO (para_trechos devolve exatamente o que entrou);
   * emenda sem efeito (quantia ~0) nao existe: ela e removida (senao viraria um corte de 16 ms no meio da fala).
 
@@ -30,9 +31,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
-VERSAO_EMENDAS = "1.8.4"
+VERSAO_EMENDAS = "1.8.5"
 
 MIN_TRECHO = 0.05        # s: menor trecho permitido entre duas emendas
+MIN_VOLTA = 0.05         # s: a dublagem recuando menos que isto e so arredondamento, nao uma cena em outra ordem
 MIN_QUANTIA = 0.001      # s: quantia menor que isto = emenda sem efeito
 ARRED = 4                # casas decimais (0,1 ms) dos pedacos guardados no projeto
 ENV_RATE = 100.0         # pontos do envelope da onda por segundo (10 ms), o mesmo do EternalDub_core
@@ -52,13 +54,18 @@ def _limpar(x):
 class Emenda:
     t: float                 # tempo do filme em que o trecho anterior termina
     silencio: float = 0.0    # silencio inserido logo depois (tempo do filme)
-    remocao: float = 0.0     # pedaco da dublagem que sai (tempo do filme, ja esticado)
+    remocao: float = 0.0     # pedaco da dublagem que sai (tempo do filme, ja esticado); < 0: a dublagem VOLTA (1.8.5)
     vel: float = 0.0         # 1.8: velocidade propria do trecho DEPOIS desta emenda (0 = a do mapa; album)
 
     @property
     def quantia(self):
         """>0: o resto da dublagem fica mais tarde (silencio); <0: fica mais cedo (sai um pedaco)."""
         return self.silencio - self.remocao
+
+    @property
+    def volta(self):
+        """1.8.5: a dublagem do trecho seguinte vem de ANTES do ponto em que esta parou?"""
+        return self.remocao < -MIN_VOLTA
 
     @property
     def fim(self):
@@ -213,7 +220,38 @@ class MapaEditavel:
 
     @staticmethod
     def _definir_quantia(e, quantia):
+        if e.volta:                          # 1.8.5: uma volta continua volta: so muda de onde a dublagem segue
+            e.remocao = e.silencio - quantia
+            return
         e.silencio, e.remocao = max(0.0, quantia), max(0.0, -quantia)
+
+    def _dub_do_trecho(self, k):
+        """(comeco, fim) da dublagem (tempo esticado) que toca no trecho k."""
+        a = self.atrasos()[k]
+        return self.inicio_do_trecho(k) - a, self.fim_do_trecho(k) - a
+
+    def saltos(self):
+        """
+        1.8.5: por emenda: "volta" (a dublagem volta), "avanca" (ela pula um pedaco que toca em OUTRO lugar do filme:
+        nada saiu) ou "" (uma emenda comum).
+        """
+        at = self.atrasos()
+        dub = [(self.inicio_do_trecho(k) - a, self.fim_do_trecho(k) - a) for k, a in enumerate(at)]
+        out = []
+        for i, e in enumerate(self.emendas):
+            u0 = dub[i][1]
+            tocada = sum(max(0.0, min(b, u0 + e.remocao) - max(a, u0)) for a, b in dub)
+            out.append("volta" if e.volta else "avanca" if e.remocao > MIN_VOLTA and tocada > 0.5 * e.remocao else "")
+        return out
+
+    def fora_da_dublagem(self):
+        """1.8.5: segundos (tempo esticado) da dublagem, entre o primeiro e o ultimo ponto usados, que nao tocam."""
+        fora, fim = 0.0, None
+        for a, b in sorted(self._dub_do_trecho(k) for k in range(len(self.emendas) + 1)):
+            if fim is not None:
+                fora += max(0.0, a - fim)
+            fim = b if fim is None else max(fim, b)
+        return fora
 
     def _teto_silencio(self, i):
         """Maior silencio que a emenda i aceita sem deixar o trecho seguinte menor que MIN_TRECHO."""
@@ -245,7 +283,7 @@ class MapaEditavel:
         if abs(quantia) < MIN_QUANTIA:
             return None
         self._editou()
-        if quantia > 0:
+        if quantia > 0 and not self.emendas[i].volta:
             quantia = min(quantia, self._teto_silencio(i))
             if quantia < MIN_QUANTIA:
                 return None
@@ -335,7 +373,7 @@ class MapaEditavel:
                 erros.append("trecho %d comeca antes de o anterior terminar" % k)
             t_ant = fim
         for i, e in enumerate(self.emendas):
-            if e.silencio < -1e-9 or e.remocao < -1e-9:
+            if e.silencio < -1e-9 or (e.remocao < -1e-9 and not e.volta):
                 erros.append("emenda %d com silencio ou remocao negativos" % i)
             if abs(e.quantia) < MIN_QUANTIA - 1e-12:
                 erros.append("emenda %d sem efeito" % i)

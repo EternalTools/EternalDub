@@ -33,7 +33,7 @@ Nada aqui depende da interface grafica nem do FFmpeg (so de numpy); ler o audio 
 """
 import numpy as np
 
-VERSAO_CAMADAS = "1.8.4"
+VERSAO_CAMADAS = "1.8.5"
 
 # ---- 1. achar (audio leve)
 DET_JANELA_S = 0.064             # quadro de analise (512 amostras a 8 kHz)

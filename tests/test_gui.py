@@ -143,6 +143,34 @@ class TestJanela(unittest.TestCase):
         self.j.onda.t0, self.j.onda.pps = 0.0, 12.0
         self.captura("1_emendas")
 
+    def test_cena_em_outra_ordem(self):
+        """1.8.5: o mapa com uma cena que mudou de lugar: a aba Emendas, o Registro e as edicoes."""
+        self.j._completas.discard(None)
+        ped = [[0.0, 40.0, 0.0], [40.0, 50.0, 80.0], [50.0, 90.0, 40.0], [95.0, 113.0, 102.0]]
+        cortes = core.cortes_dos_pedacos(ped, 1.0)
+        m = {"fluxo": "dublagem", "pedacos": ped, "atempo": 1.0, "cortes": cortes, "concordancia": 90.0,
+             "trechos": core._trechos_dos_pedacos(ped, 1.0), "video": [], "onda": None, "inicio_fora_s": 0.0,
+             "fim_fora_s": 0.0, "imagem": {"escolha": "imagem", "cobertura": 0.9, "recorte": "igual", "trechos": 4,
+                                           "movidas": 1, "trocadas": 1}}
+        avisos = []
+        self.j.aviso = avisos.append
+        self.j._aplicar_mapa([self.d], m)
+        self.assertIn("Cenas em outra ordem na dublagem: 1", avisos[0])
+        self.assertIn("Dublagem removida no total: 12.0 s", avisos[0])      # (so o que nao toca em lugar nenhum)
+        textos = [[self.j.tab_em.item(i, c).text() for c in (2, 4)] for i in range(3)]
+        self.assertEqual(textos[0], ["⇄ +40.0 s", "⇄ outra ordem"])
+        self.assertEqual(textos[1], ["⇄ -50.0 s", "⇄ outra ordem"])
+        self.assertNotIn("⇄", textos[2][0])
+        self.j.onda.t0, self.j.onda.pps = 0.0, 10.0
+        self.j._atualizar_painel_emendas(1)
+        self.assertFalse(self.j.sp_em_quantia.isEnabled())                 # (o salto de uma cena nao e uma quantia)
+        self.assertTrue(self.j.sp_em_tempo.isEnabled())
+        self.captura("1b_outra_ordem")
+        self.j._ao_empurrar_emenda(1, 0.5)                                 # mover a emenda nao muda o alinhamento
+        self.assertEqual([[round(v, 3) for v in p] for p in self.d.trechos[1:3]], [[40.0, 50.5, 80.0], [50.5, 90.0, 40.5]])
+        self.j._atualizar_painel_emendas(2)
+        self.assertTrue(self.j.sp_em_quantia.isEnabled())
+
     def test_arrastar_emenda_nao_muda_alinhamento(self):
         self.mapa()
         j, o = self.j, self.j.onda

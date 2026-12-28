@@ -49,7 +49,7 @@ import numpy as np
 import EternalDub_video as vid
 from EternalDub_i18n import tr
 
-VERSAO_IMAGEM = "1.8.4"
+VERSAO_IMAGEM = "1.8.5"
 
 TAXA = 4.0                 # quadros por segundo da grade
 LISO = 4.0                 # desvio padrao (0-255) abaixo disso: quadro liso (preto, branco, uma cor so)
@@ -77,6 +77,44 @@ VEL_FINA_GANHO = 0.6       # a velocidade fina so vale se o erro dela for ate is
 VANTAGEM_MIN = 8.0         # o mapa pela imagem so ganha do pelo som com esta vantagem (~5 s de quadros a mais casados)
 COBERTURA_MIN = 0.25       # fracao dos quadros do filme (nao lisos) com a imagem da dublagem para o mapa valer
 CRIAR_SEM_JANELA = vid.CRIAR_SEM_JANELA
+# 1.8.5: cenas trocadas (o filme tem uma cena e a dublagem, outra no lugar) e cenas em outra ordem
+VOLTA_FOLGA_S = 1.0        # a dublagem do trecho seguinte comeca mais que isto antes do fim do anterior: ela VOLTA
+MOVIDA_MIN_S = 8.0         # uma cena fora de ordem so vale com esta quantidade de quadros bons ...
+MOVIDA_DENSIDADE = 0.7     # ... nesta fracao dos quadros (nao lisos) dela ...
+MOVIDA_REPETE = 0.2        # ... e se a dublagem dela nao toca tambem em outro trecho (mais que esta fracao)
+TROCA_ABRE = 4.0           # custo de dizer que um pedaco do filme, junto de uma emenda, nao e de nenhum dos lados ...
+TROCA_QUADRO = 0.1         # ... e de cada quadro dele (quadros lisos nao provam nada: ficam com a dublagem)
+RECORTES = 7               # posicoes do recorte num pan&scan (0 = esquerda, 1 = direita): o operador segue a cena
+FORA_DO_CENTRO = 0.06      # desconto na semelhanca do recorte na ponta (0 no meio): com a camera andando para o lado, um
+#                            recorte deslocado imita outro atraso; sem prova melhor, vale o do meio
+RECORTE_ANDA_GANHO = 1.15  # o recorte que segue a cena so vale se casar esta vez mais amostras do que o parado
+FINO_RAIO_ANDA_S = 0.75    # raio do atraso fino com o recorte que segue a cena
+FRACOES = tuple(float(x) for x in np.linspace(0.0, 1.0, RECORTES))
+
+
+def semelhancas(F, D):
+    """
+    (n, m): a semelhanca de cada quadro de F com cada um de D. 1.8.5: F pode ter varias posicoes de recorte por quadro
+    (n, R, 192): vale a melhor.
+    """
+    if F.ndim == 2:
+        return F @ D.T
+    d = _descontos(F.shape[1])
+    S = F[:, 0] @ D.T - d[0]
+    for r in range(1, F.shape[1]):
+        np.maximum(S, F[:, r] @ D.T - d[r], out=S)
+    return S
+
+
+def _descontos(R):
+    return (FORA_DO_CENTRO * np.abs(np.linspace(-1.0, 1.0, R))).astype(np.float32)
+
+
+def semelhanca_par(F, D):
+    """(n,): a semelhanca do quadro i de F com o quadro i de D (a melhor posicao de recorte, se houver varias)."""
+    if F.ndim == 2:
+        return np.einsum("ij,ij->i", F, D)
+    return (np.einsum("irj,ij->ir", F, D) - _descontos(F.shape[1])).max(axis=1)
 
 
 class Cancelado(vid.Cancelado):
@@ -185,11 +223,12 @@ def aspecto(q, dar):
     return vid.aspecto_util(q[::passo], dar)
 
 
-def assinaturas(q, dar=None, alvo=None, bloco=4096):
+def assinaturas(q, dar=None, alvo=None, bloco=4096, fracoes=None):
     """
     (M, desvio): as miniaturas (N, 192) normalizadas (as de EternalDub_video.miniaturas: a mesma regiao sem tarjas
     e o mesmo recorte centrado para todos os quadros) e o desvio padrao de cada quadro na regiao (0-255), por blocos
-    (um filme inteiro nao cabe de uma vez em float).
+    (um filme inteiro nao cabe de uma vez em float). 1.8.5: fracoes: as posicoes do recorte (0 = esquerda, 1 =
+    direita) quando a imagem e mais larga que o alvo; M vira (N, len(fracoes), 192).
     """
     y0, y1, x0, x1 = regiao_util(q)
     H, W = q.shape[1:]
@@ -197,12 +236,21 @@ def assinaturas(q, dar=None, alvo=None, bloco=4096):
         asp = ((x1 - x0) / float(W)) / ((y1 - y0) / float(H)) * float(dar or W / float(H))
         if asp > alvo * 1.01:
             nova = max(2, int(round((x1 - x0) * alvo / asp)))
+            if fracoes:
+                sobra = (x1 - x0) - nova
+                partes = [_assinaturas_da_regiao(q, y0, y1, x0 + int(round(f * sobra)), x0 + int(round(f * sobra)) + nova,
+                                                 bloco) for f in fracoes]
+                return np.stack([m for m, _ in partes], axis=1), np.max([d for _, d in partes], axis=0)
             x0 += ((x1 - x0) - nova) // 2
             x1 = x0 + nova
         elif asp < alvo / 1.01:
             nova = max(2, int(round((y1 - y0) * asp / alvo)))
             y0 += ((y1 - y0) - nova) // 2
             y1 = y0 + nova
+    return _assinaturas_da_regiao(q, y0, y1, x0, x1, bloco)
+
+
+def _assinaturas_da_regiao(q, y0, y1, x0, x1, bloco):
     n = len(q)
     M = np.empty((n, vid.MINIATURA[0] * vid.MINIATURA[1]), np.float32)
     desvio = np.empty(n, np.float32)
@@ -239,7 +287,7 @@ def amostras(F, lf, tf, D, ld, td, passo_s=AMOSTRA_S, cancelar=None, prog=None):
         _cancelou(cancelar)
         prog(k / max(1, len(idx)))
         ii = idx[k:k + 256]
-        S = F[ii] @ D.T
+        S = semelhancas(F[ii], D)
         S[:, ~ok_d] = -1.0
         j = S.argmax(axis=1)
         s1 = S[np.arange(len(ii)), j]
@@ -377,7 +425,7 @@ def emissoes(F, lf, gi, Dg, ldg, L, vivo, tau, i0, i1):
     E = np.full(kk.shape, -1.0, np.float32)
     lo, hi = max(0, int(g.min() - L.max())), min(K, int(g.max() - L.min()) + 1)
     if hi > lo:
-        S = F[i0:i1] @ Dg[lo:hi].T
+        S = semelhancas(F[i0:i1], Dg[lo:hi])
         r, c = np.nonzero(ok)
         k = kk[r, c]
         E[r, c] = np.clip(S[r, k - lo] - tau, EMISSAO_MIN, 1.0)
@@ -462,7 +510,7 @@ def _sims(F, gi, Dg, ldg, i0, i1, atraso_passos):
     out = np.full(i1 - i0, np.nan, np.float32)
     ok = (k >= 0) & (k < len(Dg))
     if ok.any():
-        out[ok] = np.einsum("ij,ij->i", F[i0:i1][ok], Dg[k[ok]])
+        out[ok] = semelhanca_par(F[i0:i1][ok], Dg[k[ok]])
         out[np.nonzero(ok)[0][ldg[k[ok]]]] = np.nan
     return out
 
@@ -505,9 +553,13 @@ def trechos_do_caminho(js, L, F, lf, gi, Dg, ldg, tau, taxa=TAXA):
             continue
         out.append({"i0": u["i0"], "i1": u["i1"], "atraso": u["soma"] / float(u["bons"]) / taxa,
                     "bons": u["bons"]})
-    # dois trechos que ficaram vizinhos (o do meio saiu) e com o mesmo atraso: um so
+    return juntar_iguais(out, taxa)
+
+
+def juntar_iguais(trechos, taxa=TAXA):
+    """Dois trechos que ficaram vizinhos (o do meio saiu) e com o mesmo atraso: um so."""
     final = []
-    for t in out:
+    for t in trechos:
         if final and abs(t["atraso"] - final[-1]["atraso"]) <= 1.0 / taxa:
             u = final[-1]
             u["atraso"] = (u["atraso"] * u["bons"] + t["atraso"] * t["bons"]) / float(u["bons"] + t["bons"])
@@ -516,6 +568,107 @@ def trechos_do_caminho(js, L, F, lf, gi, Dg, ldg, tau, taxa=TAXA):
         else:
             final.append(dict(t))
     return final
+
+
+def _em_ordem(A, B, tf):
+    """A dublagem do trecho B comeca depois do fim da de A? (com VOLTA_FOLGA_S de folga)"""
+    return float(tf[B["i0"]]) - B["atraso"] >= float(tf[A["i1"]]) - A["atraso"] - VOLTA_FOLGA_S
+
+
+def conferir_ordem(trechos, lf, tf, taxa=TAXA):
+    """
+    1.8.5: cenas em OUTRA ORDEM. A sequencia principal e a maior (em quadros bons) em que a dublagem so anda para a
+    frente; um trecho fora dela e uma cena que mudou de lugar ("movida": True) se a prova for forte (MOVIDA_*) e se a
+    dublagem dele nao tocar tambem em outro trecho (um plano repetido, um flashback). Sem prova, o trecho sai: antes
+    ele empurrava os seguintes e a dublagem deles se perdia.
+    """
+    n = len(trechos)
+    if n < 2:
+        return trechos
+    soma, de = [float(t["bons"]) for t in trechos], [-1] * n
+    for k in range(n):
+        for j in range(k):
+            if soma[j] + trechos[k]["bons"] > soma[k] and _em_ordem(trechos[j], trechos[k], tf):
+                soma[k], de[k] = soma[j] + trechos[k]["bons"], j
+    k, principal = int(np.argmax(soma)), set()
+    while k >= 0:
+        principal.add(k)
+        k = de[k]
+    if len(principal) == n:
+        return trechos
+
+    def na_dub(t):
+        return float(tf[t["i0"]]) - t["atraso"], float(tf[t["i1"]]) - t["atraso"] + 1.0 / taxa
+    fica = {k: trechos[k] for k in principal}
+    for k in sorted(set(range(n)) - principal, key=lambda i: -trechos[i]["bons"]):
+        t = trechos[k]
+        vivos = int((~lf[t["i0"]:t["i1"] + 1]).sum())
+        u0, u1 = na_dub(t)
+        repete = sum(max(0.0, min(u1, b) - max(u0, a)) for a, b in map(na_dub, fica.values()))
+        if t["bons"] >= MOVIDA_MIN_S * taxa and t["bons"] >= MOVIDA_DENSIDADE * vivos and repete <= MOVIDA_REPETE * (u1 - u0):
+            fica[k] = dict(t, movida=True)
+    return juntar_iguais([fica[k] for k in sorted(fica)], taxa)
+
+
+def _valores(F, lf, gi, Dg, ldg, tau, i0, i1, atraso, taxa):
+    """Quanto cada quadro [i0, i1) do filme vale no atraso dado (como no caminho): lisos e sem dublagem, 0."""
+    s = _sims(F, gi, Dg, ldg, i0, i1, round(atraso * taxa))
+    v = np.where(np.isnan(s), 0.0, np.clip(s - tau, EMISSAO_MIN, 1.0))
+    v[lf[i0:i1]] = 0.0
+    return v
+
+
+def emenda(F, lf, tf, gi, Dg, ldg, tau, A, B, taxa=TAXA):
+    """
+    1.8.5: a emenda entre os trechos A e B: {"t" (o fim de A no filme), "ini" (o comeco de B), "delta", "volta" (a
+    dublagem de B vem de antes da de A), "troca_s"}. Alem do BURACO e da troca simples de ponto_da_emenda, uma parte do
+    filme entre os dois pode nao ser de NENHUM dos lados: o filme tem uma cena e a dublagem, outra no lugar (edicoes
+    diferentes). Ali a dublagem para (vai o audio original); antes, ela seguia tocando por cima da cena errada. So
+    com prova: a parte precisa pagar TROCA_ABRE + TROCA_QUADRO por quadro.
+    """
+    t, delta = ponto_da_emenda(F, lf, tf, gi, Dg, ldg, tau, A, B, taxa)
+    volta = not _em_ordem(A, B, tf)
+    out = {"t": t, "ini": t if volta else t + max(0.0, delta), "delta": delta, "volta": volta, "troca_s": 0.0}
+    i0, i1 = int(A["i1"]), int(B["i0"]) + 1
+    n = i1 - i0
+    if n <= 1:
+        return out
+    CA = np.concatenate([[0.0], np.cumsum(_valores(F, lf, gi, Dg, ldg, tau, i0, i1, A["atraso"], taxa))])
+    CB = np.concatenate([[0.0], np.cumsum(_valores(F, lf, gi, Dg, ldg, tau, i0, i1, B["atraso"], taxa))])
+    nd = 0 if volta else max(0, int(round(delta * taxa)))
+    idx = np.arange(n + 1)
+
+    def tempo(k):
+        return float(tf[i0 + k]) if k < n else float(tf[i1 - 1]) + 1.0 / taxa
+    junto = CA + CB[-1] - CB[np.minimum(idx + nd, n)]           # B logo depois de A (ou do buraco)
+    ka = int(np.argmax(junto))
+    if volta:                                                    # (ponto_da_emenda conta um buraco que nao existe)
+        out["t"] = out["ini"] = tempo(ka)
+    if n - 1 - nd < 1:
+        return out
+    dir_ = CB[-1] - CB[:n] - TROCA_QUADRO * idx[:n]             # o melhor comeco de B a partir de cada quadro
+    melhor_dir = np.maximum.accumulate(dir_[::-1])[::-1]
+    ate = np.arange(0, n - nd)
+    solto = CA[ate] + melhor_dir[ate + nd] + TROCA_QUADRO * (ate + nd) - TROCA_ABRE
+    ks = int(np.argmax(solto))
+    if solto[ks] <= junto[ka] + 1e-6:
+        return out
+    kb = ks + nd + int(np.argmax(dir_[ks + nd:]))
+    out.update(t=tempo(ks), ini=tempo(kb), troca_s=(kb - ks - nd) / float(taxa))
+    return out
+
+
+def _ponta(F, lf, tf, gi, Dg, ldg, tau, t, comeco, taxa=TAXA):
+    """
+    1.8.5: ate onde vai, no comeco (ou no fim) do filme, um trecho que mudou de lugar: a dublagem em volta dele e de
+    outra cena, entao ele so cobre o que casa.
+    """
+    if comeco:
+        v = _valores(F, lf, gi, Dg, ldg, tau, 0, t["i0"], t["atraso"], taxa)[::-1]
+    else:
+        v = _valores(F, lf, gi, Dg, ldg, tau, t["i1"] + 1, len(gi), t["atraso"], taxa)
+    k = int(np.argmax(np.concatenate([[0.0], np.cumsum(v)])))
+    return float(tf[t["i0"] - k]) if comeco else float(tf[t["i1"] + k]) + 1.0 / taxa
 
 
 def ponto_da_emenda(F, lf, tf, gi, Dg, ldg, tau, A, B, taxa=TAXA):
@@ -552,13 +705,18 @@ def ponto_da_emenda(F, lf, tf, gi, Dg, ldg, tau, A, B, taxa=TAXA):
 
 
 def pedacos_dos_trechos(trechos, cortes, dur_filme, dur_dub_esticada):
-    """[[ini_filme, fim_filme, ini_dub_esticada]] (como o fim de detectar_atraso.mapa_trechos)."""
+    """
+    [[ini_filme, fim_filme, ini_dub_esticada]] (como o fim de detectar_atraso.mapa_trechos). 1.8.5: um corte pode dizer
+    onde o trecho seguinte comeca ("ini") e se a dublagem volta ali ("volta"); um trecho pode ter "ini_t"/"fim_t" (as
+    pontas de uma cena que mudou de lugar).
+    """
     pedacos = []
     for k, t in enumerate(trechos):
         d = t["atraso"]
-        fi = max(0.0, d) if k == 0 else cortes[k - 1]["t"] + max(0.0, cortes[k - 1]["delta"])
-        ff = cortes[k]["t"] if k < len(cortes) else min(dur_filme, dur_dub_esticada + d)
-        if pedacos:                                  # a dublagem so anda para a frente
+        c = cortes[k - 1] if k else {}
+        fi = max(0.0, d, t.get("ini_t", 0.0)) if k == 0 else c.get("ini", c["t"] + max(0.0, c["delta"]))
+        ff = cortes[k]["t"] if k < len(cortes) else min(dur_filme, dur_dub_esticada + d, t.get("fim_t", 1e18))
+        if pedacos and not c.get("volta"):           # a dublagem so anda para a frente (fora as cenas que mudaram)
             fim_ant = pedacos[-1][2] + (pedacos[-1][1] - pedacos[-1][0])
             if fi - d < fim_ant:
                 fi = fim_ant + d
@@ -577,6 +735,8 @@ def cortes_de_cena(F, lf):
     """Indices i da grade com um corte de cena entre o quadro i e o i+1 (os dois nao lisos)."""
     if len(F) < 2:
         return np.zeros(0, np.int64)
+    if F.ndim == 3:
+        F = F[:, F.shape[1] // 2]
     adj = np.einsum("ij,ij->i", F[:-1], F[1:])
     return np.nonzero((adj < CORTE_DE_CENA) & ~lf[:-1] & ~lf[1:])[0]
 
@@ -613,19 +773,20 @@ def centros_das_janelas(trechos, tf, cortes=None):
 
 
 def atraso_fino(ffmpeg, filme, pos_f, dub, pos_d, atempo, atraso, centros, dar_f, dar_d, alvo, tau,
-                cancelar=None):
+                cancelar=None, fracoes=None):
     """
     O atraso de um trecho medido com TODOS os quadros (nao so a grade), em janelas de FINO_JANELA_S s com meio em
     `centros` (tempo do filme): cada quadro da dublagem com o quadro do filme mais perto, deslocando o atraso de
     FINO_PASSO_S em FINO_PASSO_S ate +-FINO_RAIO_S. Devolve [(meio da janela, atraso)] das janelas que provam.
     """
     achados = []
-    deltas = np.arange(-FINO_RAIO_S, FINO_RAIO_S + FINO_PASSO_S / 2, FINO_PASSO_S)
+    raio = FINO_RAIO_ANDA_S if fracoes else FINO_RAIO_S          # (o recorte que anda deixa a grade menos certa)
+    deltas = np.arange(-raio, raio + FINO_PASSO_S / 2, FINO_PASSO_S)
     for c in centros:
         _cancelou(cancelar)
         t0 = c - FINO_JANELA_S / 2
         try:
-            tf, qf = vid.ler_quadros(ffmpeg, filme, pos_f, t0 - FINO_RAIO_S - 0.2, FINO_JANELA_S + 2 * FINO_RAIO_S
+            tf, qf = vid.ler_quadros(ffmpeg, filme, pos_f, t0 - raio - 0.2, FINO_JANELA_S + 2 * raio
                                      + 0.4, cancelar)
             u0 = t0 - atraso
             td, qd = vid.ler_quadros(ffmpeg, dub, pos_d, u0 * atempo, FINO_JANELA_S * atempo, cancelar)
@@ -633,13 +794,14 @@ def atraso_fino(ffmpeg, filme, pos_f, dub, pos_d, atempo, atraso, centros, dar_f
             raise Cancelado()
         if len(tf) < 10 or len(td) < 10:
             continue
-        Mf = vid.miniaturas(qf, dar_f, alvo)
+        Mfs = [(vid.miniaturas(qf, dar_f, alvo, fr), FORA_DO_CENTRO * 2.0 * abs(fr - 0.5)) for fr in fracoes or (0.5,)]
         Md = vid.miniaturas(qd, dar_d, alvo)
         x = td / atempo
         passo_f = float(np.median(np.diff(tf)))
         pont = np.empty(len(deltas))
-        for k, dd in enumerate(deltas):
-            s = vid.semelhanca_perto(tf, Mf, x + atraso + dd, Md, 0.55 * passo_f)
+        for k, dd in enumerate(deltas):              # (com o recorte que anda, a melhor posicao de cada quadro: a
+            s = np.max([vid.semelhanca_perto(tf, Mf, x + atraso + dd, Md, 0.55 * passo_f) - desc     # janela tem um
+                        for Mf, desc in Mfs], axis=0)                                # corte de cena, que marca o tempo)
             pont[k] = float(np.mean(s))
         k = int(np.argmax(pont))
         if pont[k] < tau + 0.05 or k in (0, len(deltas) - 1):
@@ -733,11 +895,15 @@ def preparar(ffmpeg, filme, pos_f, dub, pos_d, dur_f, dur_d, dar_f, dar_d, atemp
     tf, qf = ler_video(ffmpeg, filme, pos_f, dur_f, TAXA, cache_dir, cancelar, lambda f: prog(0.45 * f))
     msg(tr("Lendo a imagem da fonte da dublagem..."))
     td, qd = ler_video(ffmpeg, dub, pos_d, dur_d, TAXA, cache_dir, cancelar, lambda f: prog(0.45 + 0.2 * f))
-    hip = vid.hipoteses_de_recorte(aspecto(qf, dar_f), aspecto(qd, dar_d))
+    asp_f, asp_d = aspecto(qf, dar_f), aspecto(qd, dar_d)
+    hip = [(nome, alvo, None) for nome, alvo in vid.hipoteses_de_recorte(asp_f, asp_d)]
+    if len(hip) > 1 and asp_f > asp_d:
+        # 1.8.5: num pan&scan o recorte pode seguir a cena (a esquerda, no meio, a direita): o filme em varias posicoes
+        hip.append(("pan_scan", min(asp_f, asp_d), FRACOES))
     melhor = None
-    for nome, alvo in hip:
+    for nome, alvo, fracoes in hip:
         _cancelou(cancelar)
-        F, df = assinaturas(qf, dar_f, alvo)
+        F, df = assinaturas(qf, dar_f, alvo, fracoes=fracoes)
         D, dd = assinaturas(qd, dar_d, alvo)
         lf, ld = df < LISO, dd < LISO
         t1, t2, s1, s2 = amostras(F, lf, tf, D, ld, td, cancelar=cancelar,
@@ -747,7 +913,8 @@ def preparar(ffmpeg, filme, pos_f, dub, pos_d, dur_f, dur_d, dar_f, dar_d, atemp
             continue
         gs = grupos(t1, t2, a)
         n = sum(g["n"] for g in gs)
-        if melhor is None or n > melhor[0]:
+        # (o recorte que anda so entra se casar claramente mais: com a camera andando, ele tambem imita outro atraso)
+        if melhor is None or n > melhor[0] * (RECORTE_ANDA_GANHO if fracoes else 1.0):
             melhor = (n, nome, alvo, F, lf, D, ld, a, gs, t1, t2, s1)
     if melhor is None or melhor[0] < 2 * GRUPO_MIN:
         raise SemImagem(tr("As imagens do filme e da fonte da dublagem não casam (vídeos diferentes demais)."))
@@ -759,15 +926,18 @@ def preparar(ffmpeg, filme, pos_f, dub, pos_d, dur_f, dur_d, dar_f, dar_d, atemp
     ii = np.clip(np.searchsorted(tf, t1[idx]), 0, len(tf) - 1)
     jj = np.clip(np.searchsorted(td, t2[idx] + rs.choice([-1, 1], len(idx)) * rs.uniform(15, 40, len(idx))), 0,
                  len(td) - 1)
-    nao = float(np.median(np.einsum("ij,ij->i", F[ii], D[jj])))
+    nao = float(np.median(semelhanca_par(F[ii], D[jj])))
     tau = float(np.clip(0.5 * (casa + nao), TAU_MIN, TAU_MAX))
     if casa - nao < 0.2:
         raise SemImagem(tr("As imagens do filme e da fonte da dublagem são parecidas demais em todo lugar para "
                            "comparar."))
     if nome != "igual":
         msg(tr("   proporções diferentes: a imagem é comparada como %s.") %
-            (tr("pan&scan (o meio da imagem mais larga)") if nome == "pan_scan" else
+            (tr("pan&scan (um pedaço da imagem mais larga)") if nome == "pan_scan" else
              tr("open matte (sem o alto e o baixo da imagem mais alta)")))
+        if F.ndim == 3:
+            msg(tr("   o recorte é procurado em %d posições, da esquerda à direita (num pan&scan ele segue a cena).")
+                % F.shape[1])
     msg(tr("   velocidade pela imagem: x%.5f; %d grupo(s) de atraso; semelhança dos quadros que casam %.2f (os que "
            "não casam: %.2f).") % (a, len(gs), casa, nao))
     prog(0.78)
@@ -790,6 +960,7 @@ def mapa(ffmpeg, filme, pos_f, dub, pos_d, dur_f, dur_d, dar_f=None, dar_d=None,
     msg(tr("Procurando cada quadro do filme na dublagem (%d quadros × %d atrasos)...") % (len(im.gi), int(vivo.sum())))
     js = caminho(im.F, im.lf, im.gi, im.Dg, im.ldg, L, vivo, im.tau, cancelar, lambda f: prog(0.78 + 0.14 * f))
     trechos = trechos_do_caminho(js, L, im.F, im.lf, im.gi, im.Dg, im.ldg, im.tau)
+    trechos = conferir_ordem(trechos, im.lf, im.tf)
     if not trechos:
         raise SemImagem(tr("Nenhum trecho da imagem da dublagem foi achado no filme."))
     # atraso de cada trecho com todos os quadros
@@ -800,7 +971,7 @@ def mapa(ffmpeg, filme, pos_f, dub, pos_d, dur_f, dur_d, dar_f=None, dar_d=None,
             _cancelou(cancelar)
             prog(0.92 + 0.05 * n / len(trechos))
             ach = atraso_fino(ffmpeg, filme, pos_f, dub, pos_d, im.a, t["atraso"], centros[n], im.dar_f, im.dar_d,
-                              im.alvo, im.tau, cancelar)
+                              im.alvo, im.tau, cancelar, FRACOES if im.F.ndim == 3 else None)
             janelas += [(n, tc, d) for tc, d in ach]
             if ach:
                 t["atraso"] = float(np.median([d for _, d in ach]))
@@ -815,10 +986,10 @@ def mapa(ffmpeg, filme, pos_f, dub, pos_d, dur_f, dur_d, dar_f=None, dar_d=None,
                 else:                                    # sem janela: o atraso da grade, no meio do trecho
                     tc = 0.5 * (float(im.tf[t["i0"]]) + float(im.tf[t["i1"]]))
                     t["atraso"] = (t["atraso"] - incl * tc) / (1.0 - incl)
-    cortes = []
-    for A, B in zip(trechos, trechos[1:]):
-        t, delta = ponto_da_emenda(im.F, im.lf, im.tf, im.gi, im.Dg, im.ldg, im.tau, A, B)
-        cortes.append({"t": t, "delta": delta})
+    cortes = [emenda(im.F, im.lf, im.tf, im.gi, im.Dg, im.ldg, im.tau, A, B) for A, B in zip(trechos, trechos[1:])]
+    for t, comeco in ((trechos[0], True), (trechos[-1], False)):
+        if t.get("movida"):
+            t["ini_t" if comeco else "fim_t"] = _ponta(im.F, im.lf, im.tf, im.gi, im.Dg, im.ldg, im.tau, t, comeco)
     dur_d_est = float(dur_d) / im.a
     ped = pedacos_dos_trechos(trechos, cortes, float(dur_f), dur_d_est)
     if not ped:
@@ -829,7 +1000,8 @@ def mapa(ffmpeg, filme, pos_f, dub, pos_d, dur_f, dur_d, dar_f=None, dar_d=None,
     cobertura = casados / float(max(1, int(bons.sum())))
     prog(1.0)
     return {"pedacos": pedacos, "atempo": float(im.a), "cobertura": float(cobertura), "recorte": im.recorte,
-            "tau": im.tau, "imagens": im,
+            "tau": im.tau, "imagens": im, "movidas": sum(1 for t in trechos if t.get("movida")),
+            "trocadas": sum(1 for c in cortes if c["troca_s"] > 0),
             "trechos": [{"ini": float(im.tf[t["i0"]]), "fim": float(im.tf[t["i1"]]), "atraso": float(t["atraso"]),
                          "boas": int(t["bons"])} for t in trechos]}
 
@@ -852,7 +1024,7 @@ def pontuar(im, pedacos, atempo):
         ok = (k >= 0) & (k < len(im.Dg))
         if not ok.any():
             continue
-        s = np.einsum("ij,ij->i", im.F[i0:i1][ok], im.Dg[k[ok]])
+        s = semelhanca_par(im.F[i0:i1][ok], im.Dg[k[ok]])
         v = np.clip(s - im.tau, EMISSAO_MIN, 1.0)
         v[im.lf[i0:i1][ok] | im.ldg[k[ok]]] = 0.0
         tot += float(v.sum())

@@ -38,7 +38,7 @@ import numpy as np
 
 from EternalDub_i18n import tr
 
-VERSAO_VIDEO = "1.8.4"
+VERSAO_VIDEO = "1.8.5"
 
 MINIATURA = (12, 16)       # linhas x colunas das miniaturas
 LADO = 64                  # o FFmpeg entrega 64x48 em cinza (depois as tarjas saem e vira 16x12)
@@ -141,12 +141,13 @@ def aspecto_util(q, dar=None):
     return ((x1 - x0) / float(W)) / ((y1 - y0) / float(H)) * float(dar or W / float(H))
 
 
-def miniaturas(q, dar=None, alvo=None):
+def miniaturas(q, dar=None, alvo=None, fracao=0.5):
     """
     Quadros (N, 48, 64) -> miniaturas (N, 192) sem as tarjas pretas, com media 0 e norma 1.
     1.8.3: alvo (proporcao, ex.: 4/3): a imagem sem tarjas e recortada NO CENTRO ate essa proporcao antes de virar
     miniatura (mais larga que o alvo: sai dos lados, como num pan&scan centrado; mais alta: sai de cima e de baixo,
-    como num open matte). dar: veja aspecto_util.
+    como num open matte). dar: veja aspecto_util. 1.8.5: fracao: a posicao do recorte dos lados (0 = esquerda, 0,5 =
+    meio, 1 = direita): num pan&scan ele segue a cena.
     """
     x = np.asarray(q, np.float32)
     if not len(x):
@@ -157,7 +158,7 @@ def miniaturas(q, dar=None, alvo=None):
         asp = ((x1 - x0) / float(W)) / ((y1 - y0) / float(H)) * float(dar or W / float(H))
         if asp > alvo * 1.01:                               # sobra dos lados
             nova = max(2, int(round((x1 - x0) * alvo / asp)))
-            x0 += ((x1 - x0) - nova) // 2
+            x0 += int(((x1 - x0) - nova) * fracao)
             x1 = x0 + nova
         elif asp < alvo / 1.01:                             # sobra em cima e embaixo
             nova = max(2, int(round((y1 - y0) * asp / alvo)))
@@ -232,8 +233,59 @@ def hipoteses_de_recorte(asp_filme, asp_dub):
     return [("pan_scan", min(asp_filme, asp_dub)), ("open_matte", max(asp_filme, asp_dub))]
 
 
+def _recortadas(q, dar, alvo, fracoes):
+    """[(miniaturas, desconto)]: uma por posicao do recorte (1.8.5: o recorte que segue a cena) ou so a do meio."""
+    return [(miniaturas(q, dar, alvo, f), 0.12 * abs(f - 0.5)) for f in fracoes or (0.5,)]
+
+
+def _melhor_perto(t_ref, minis, t, M, folga):
+    return np.max([semelhanca_perto(t_ref, m, t, M, folga) - d for m, d in minis], axis=0)
+
+
+def refinar_no_filme(ffmpeg, filme, pos_v_filme, dub, pos_v_dub, atempo, dA, dB, fim_a, ini_b, cancelar=None,
+                     janela_s=JANELA_S, dar_filme=None, dar_dub=None, fracoes=None):
+    """
+    1.8.5: como refinar_emenda, mas a sequencia que se divide em A | Y | B e a do FILME: serve quando a dublagem dos dois
+    lados vem de lugares longe um do outro (uma cena em outra ordem, um pedaco grande a mais na dublagem). Y e o que so
+    o filme tem. fim_a, ini_b: onde os trechos acabam e comecam no filme.
+    """
+    t0, t1 = max(0.0, fim_a - janela_s), ini_b + janela_s
+    if t1 - t0 > 4 * janela_s:                               # um pedaco grande so do filme no meio: cada lado e dele
+        return None
+    tf, qf = ler_quadros(ffmpeg, filme, pos_v_filme, t0, t1 - t0, cancelar)
+    if len(tf) < 10:
+        return None
+    ta, qa = ler_quadros(ffmpeg, dub, pos_v_dub, (t0 - dA - 0.5) * atempo, (t1 - t0 + 1.0) * atempo, cancelar)
+    tb, qb = ler_quadros(ffmpeg, dub, pos_v_dub, (t0 - dB - 0.5) * atempo, (t1 - t0 + 1.0) * atempo, cancelar)
+    if len(ta) < 10 or len(tb) < 10:
+        return None
+    ta, tb = ta / atempo + dA, tb / atempo + dB              # no tempo do filme
+    passo = float(np.median(np.diff(ta)))
+    k = max(3, int(round(SEGUNDOS_PROVA / max(1e-3, float(np.median(np.diff(tf)))))))
+    qd = np.concatenate([qa, qb])                            # (as tarjas da dublagem, medidas nos dois pedacos)
+    melhor = None
+    for nome, alvo in hipoteses_de_recorte(aspecto_util(qf, dar_filme), aspecto_util(qd, dar_dub)):
+        Md = miniaturas(qd, dar_dub, alvo)
+        Ma, Mb = Md[:len(qa)], Md[len(qa):]
+        sA = sB = None
+        for Mf, desc in _recortadas(qf, dar_filme, alvo, fracoes if nome == "pan_scan" else None):
+            a = semelhanca_perto(ta, Ma, tf, Mf, 1.5 * passo) - desc
+            b = semelhanca_perto(tb, Mb, tf, Mf, 1.5 * passo) - desc
+            sA, sB = (a, b) if sA is None else (np.maximum(sA, a), np.maximum(sB, b))
+        i1, i2 = dividir(sA, sB, TAU)
+        if i1 == 0 or i2 >= len(tf):
+            continue
+        prova_a, prova_b = float(np.mean(sA[max(0, i1 - k):i1])), float(np.mean(sB[i2:i2 + k]))
+        if min(prova_a, prova_b) < PROVA or (melhor and min(prova_a, prova_b) <= min(melhor["prova_a"], melhor["prova_b"])):
+            continue
+        x1, x2 = 0.5 * (tf[i1 - 1] + tf[i1]), 0.5 * (tf[i2 - 1] + tf[i2])
+        melhor = {"fim_a": float(x1), "ini_b": float(x2), "x1": float(x1 - dA), "x2": float(x2 - dB),
+                  "prova_a": prova_a, "prova_b": prova_b, "y_s": 0.0, "recorte": nome}
+    return melhor
+
+
 def refinar_emenda(ffmpeg, filme, pos_v_filme, dub, pos_v_dub, atempo, dA, dB, t_emenda, cancelar=None,
-                   janela_s=JANELA_S, dar_filme=None, dar_dub=None):
+                   janela_s=JANELA_S, dar_filme=None, dar_dub=None, fracoes=None):
     """
     Confere pela imagem a emenda em `t_emenda` (tempo do filme, onde o trecho de antes acaba) entre um trecho com
     atraso dA e o seguinte com atraso dB (s; tempo_filme = tempo_dub_esticado + atraso).
@@ -263,9 +315,9 @@ def refinar_emenda(ffmpeg, filme, pos_v_filme, dub, pos_v_dub, atempo, dA, dB, t
     melhor = None
     for nome, alvo in hipoteses_de_recorte(aspecto_util(qa, dar_filme), aspecto_util(qd, dar_dub)):
         Md = miniaturas(qd, dar_dub, alvo)
-        Ma, Mb = miniaturas(qa, dar_filme, alvo), miniaturas(qb, dar_filme, alvo)
-        sA = semelhanca_perto(ta, Ma, x + dA, Md, 1.5 * passo)
-        sB = semelhanca_perto(tb, Mb, x + dB, Md, 1.5 * passo)
+        fr = fracoes if nome == "pan_scan" else None
+        sA = _melhor_perto(ta, _recortadas(qa, dar_filme, alvo, fr), x + dA, Md, 1.5 * passo)
+        sB = _melhor_perto(tb, _recortadas(qb, dar_filme, alvo, fr), x + dB, Md, 1.5 * passo)
         i1, i2 = dividir(sA, sB, TAU)
         if i1 == 0 or i2 >= n:                               # o ponto nao caiu dentro da janela
             continue
@@ -283,7 +335,7 @@ def refinar_emenda(ffmpeg, filme, pos_v_filme, dub, pos_v_dub, atempo, dA, dB, t
 
 
 def refinar_pedacos(ffmpeg, filme, dub, pedacos, atempo, cancelar=None, msg=None, prog=None, pos_v_filme=0,
-                    pos_v_dub=0, dar_filme=None, dar_dub=None):
+                    pos_v_dub=0, dar_filme=None, dar_dub=None, fracoes=None):
     """
     Confere pela imagem as emendas grandes (|mudanca de atraso| >= DELTA_MIN) entre os pedacos
     [[ini_filme, fim_filme, ini_dub], ...] (ini_dub no tempo original da dublagem). Devolve (novos_pedacos,
@@ -308,9 +360,14 @@ def refinar_pedacos(ffmpeg, filme, dub, pedacos, atempo, cancelar=None, msg=None
         prog(n / max(1, len(alvos)))
         A, B = P[k], P[k + 1]
         dA, dB = A[0] - A[2] / at, B[0] - B[2] / at
+        salto = (B[0] - dB) - (A[1] - dA)                    # 1.8.5: quanto a dublagem anda (ou volta) na emenda
         try:
-            r = refinar_emenda(ffmpeg, filme, pos_v_filme, dub, pos_v_dub, at, dA, dB, A[1], cancelar,
-                               dar_filme=dar_filme, dar_dub=dar_dub)
+            if salto < -DELTA_MIN or salto > JANELA_S:
+                r = refinar_no_filme(ffmpeg, filme, pos_v_filme, dub, pos_v_dub, at, dA, dB, A[1], B[0], cancelar,
+                                     dar_filme=dar_filme, dar_dub=dar_dub, fracoes=fracoes)
+            else:
+                r = refinar_emenda(ffmpeg, filme, pos_v_filme, dub, pos_v_dub, at, dA, dB, A[1], cancelar,
+                                   dar_filme=dar_filme, dar_dub=dar_dub, fracoes=fracoes)
         except Cancelado:
             raise
         except Exception:                                    # video que o FFmpeg nao le: fica como o som pos

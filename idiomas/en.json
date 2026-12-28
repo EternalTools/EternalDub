@@ -1275,8 +1275,18 @@
   "Nenhum trecho da imagem da dublagem foi achado no filme.": "No section of the dub's picture was found in the movie.",
   "Não deu para ler a imagem de %s.": "Could not read the picture of %s.",
   "   proporções diferentes: a imagem é comparada como %s.": "   different aspect ratios: the picture is compared as %s.",
-  "pan&scan (o meio da imagem mais larga)": "pan&scan (the middle of the wider picture)",
   "open matte (sem o alto e o baixo da imagem mais alta)": "open matte (without the top and bottom of the taller picture)",
-  "   velocidade afinada nos quadros: x%.6f -> x%.6f.": "   speed fine-tuned on the frames: x%.6f -> x%.6f."
+  "   velocidade afinada nos quadros: x%.6f -> x%.6f.": "   speed fine-tuned on the frames: x%.6f -> x%.6f.",
+  "Cenas em outra ordem na dublagem: %d": "Scenes in a different order in the dub: %d",
+  "Pontos com cenas diferentes no filme e na dublagem: %d": "Places with different scenes in the movie and in the dub: %d",
+  "outra ordem": "other order",
+  "   emenda em %s: a dublagem volta %.1f s (a cena está em outra ordem na dublagem)": "   splice at %s: the dub goes back %.1f s (the scene is in a different order in the dub)",
+  "   emenda em %s: a dublagem avança %.1f s (a cena está em outra ordem na dublagem)": "   splice at %s: the dub jumps ahead %.1f s (the scene is in a different order in the dub)",
+  "a dublagem volta %.1f s (a cena está em outra ordem na dublagem)": "the dub goes back %.1f s (the scene is in a different order in the dub)",
+  "a dublagem avança %.1f s (a cena está em outra ordem na dublagem)": "the dub jumps ahead %.1f s (the scene is in a different order in the dub)",
+  "   %d cena(s) em outra ordem na dublagem: cada uma vai para o lugar dela no filme.": "   %d scene(s) in a different order in the dub: each one goes to its place in the movie.",
+  "   %d ponto(s) em que o filme e a dublagem têm cenas diferentes: ali a dublagem não entra.": "   %d place(s) where the movie and the dub have different scenes: the dub stays out there.",
+  "pan&scan (um pedaço da imagem mais larga)": "pan&scan (a part of the wider picture)",
+  "   o recorte é procurado em %d posições, da esquerda à direita (num pan&scan ele segue a cena).": "   the crop is searched in %d positions, from left to right (in a pan&scan it follows the scene)."
  }
 }

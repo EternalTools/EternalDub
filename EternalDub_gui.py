@@ -69,7 +69,7 @@ except ImportError:                     # sem o arquivo de idiomas: avisa (em po
 
 # Os arquivos .py do EternalDub precisam ser da MESMA versao. Se a pasta tiver arquivos misturados
 # (ex.: "EternalDub_core (1).py" baixado ao lado do antigo), o programa avisa logo ao abrir.
-VERSAO_ARQUIVOS = "1.8.4"
+VERSAO_ARQUIVOS = "1.8.5"
 ARQUIVOS = ("EternalDub_gui.py", "EternalDub_core.py", "EternalDub_emendas.py", "EternalDub_audio.py",
             "EternalDub_musica.py", "EternalDub_alinhamento.py", "EternalDub_master.py", "EternalDub_fluxo.py",
             "EternalDub_camadas.py", "EternalDub_mpls.py", "EternalDub_video.py", "EternalDub_imagem.py", "EternalDub_legendas.py",
@@ -241,6 +241,13 @@ def fmt_tempo_ms(t):
 def fmt_quantia(q):
     """+2500 ms / -1200 ms (quantia de uma emenda, em segundos)."""
     return "%+d ms" % int(round(q * 1000))
+
+
+def fmt_emenda(e):
+    """O efeito de uma emenda da onda: a quantia ou, numa cena em outra ordem (1.8.5), o salto na dublagem: ⇄ -80,0 s."""
+    if e.get("ordem"):
+        return "⇄ %+.1f s" % e["remocao"]
+    return fmt_quantia(e["silencio"] - e["remocao"])
 
 
 # ============================================================ tarefas em segundo plano
@@ -694,8 +701,7 @@ class OndaWidget(QWidget):
                 p.drawLine(x, y0 + 2, x, y0 + fh - 2)
                 if sel:
                     p.drawLine(x + 1, y0 + 2, x + 1, y0 + fh - 2)
-            quantia = e["silencio"] - e["remocao"]
-            texto = ("! " if alto else "") + fmt_quantia(quantia)
+            texto = ("! " if alto else "") + fmt_emenda(e)
             p.drawText(int(x1) + 4, y0 + fh - 8, texto)
             if sel:                                            # alca no topo para mostrar que se pode arrastar
                 p.fillRect(int(x1) - 3, y0 + 2, 7, 5, cor)
@@ -806,8 +812,7 @@ class OndaWidget(QWidget):
             self.setCursor(Qt.CursorShape.SplitHCursor if i >= 0 else Qt.CursorShape.ArrowCursor)
             if i >= 0:
                 e = self.emendas[i]
-                self.setToolTip(tr("Emenda %d em %s: %s") % (i + 1, fmt_tempo_ms(e["t"]),
-                                                             fmt_quantia(e["silencio"] - e["remocao"])))
+                self.setToolTip(tr("Emenda %d em %s: %s") % (i + 1, fmt_tempo_ms(e["t"]), fmt_emenda(e)))
             else:
                 self.setToolTip("")
         self.update()
@@ -3245,6 +3250,8 @@ class Janela(QMainWindow):
         for w in (self.sp_em_tempo, self.sp_em_quantia, self.b_em_rem, self.b_em_pausa, self.b_em_ouvir,
                   self.b_em_ir, *self.botoes_emenda):
             w.setEnabled(tem_em and not ocupado)
+        if tem_em and self.onda.emendas[self.onda.emenda_sel].get("ordem"):
+            self.sp_em_quantia.setEnabled(False)            # 1.8.5: o salto de uma cena em outra ordem nao e uma quantia
         self.b_em_add.setEnabled(tem_dub and not ocupado)
 
     # ------------------------------------------------ fila de tarefas
@@ -5812,11 +5819,18 @@ class Janela(QMainWindow):
                 self.log((tr("   emenda em %s: a dublagem não tem %d ms do filme (entra o áudio original)") if com_original
                           else tr("   emenda em %s: %d ms de silêncio (a dublagem não tem esse pedaço)"))
                          % (fmt_tempo(c["t"]), round(sil * 1000)))
+            if c.get("ordem"):                      # 1.8.5: uma cena em outra ordem
+                self.log((tr("   emenda em %s: a dublagem volta %.1f s (a cena está em outra ordem na dublagem)")
+                          if c["ordem"] == "volta" else
+                          tr("   emenda em %s: a dublagem avança %.1f s (a cena está em outra ordem na dublagem)"))
+                         % (fmt_tempo(c["t"] + sil), c["salto_s"]))
             if rem > 0.0005:
                 self.log(tr("   emenda em %s: saem %d ms da dublagem (pedaço que não existe no filme)")
                          % (fmt_tempo(c["t"] + sil), round(rem * 1000)))
         sil_total = sum(c.get("silencio", max(0.0, c["delta"])) for c in m["cortes"])
         rem_total = sum(c.get("remocao", max(0.0, -c["delta"])) for c in m["cortes"])
+        if any(c.get("ordem") for c in m["cortes"]):            # 1.8.5: o que nao toca em lugar nenhum
+            rem_total = emendas.MapaEditavel.de_trechos(m["pedacos"], m["atempo"]).fora_da_dublagem()
         resumo = [tr("Trechos: %d   (emendas: %d)") % (len(m["trechos"]), len(m["cortes"])),
                   tr("Concorda com %.0f%% dos pontos medidos com segurança") % m["concordancia"],
                   (tr("Trechos do filme que a dublagem não tem (vai o áudio original): %.1f s") if com_original
@@ -5827,6 +5841,10 @@ class Janela(QMainWindow):
             resumo.append(tr("Cortes achados pela imagem (%.0f%% do filme casa com a imagem da dublagem)") %
                           (100 * img["cobertura"]) if img["escolha"] == "imagem" else
                           tr("Cortes achados pelo som (a imagem concordou)"))
+            if img["escolha"] == "imagem" and img.get("movidas"):       # 1.8.5
+                resumo.append(tr("Cenas em outra ordem na dublagem: %d") % img["movidas"])
+            if img["escolha"] == "imagem" and img.get("trocadas"):
+                resumo.append(tr("Pontos com cenas diferentes no filme e na dublagem: %d") % img["trocadas"])
         feitas = [x for x in m.get("video") or [] if x.get("ok")]
         if m.get("video"):
             resumo.append(tr("Emendas conferidas pela imagem: %d de %d") % (len(feitas), len(m["video"])))
@@ -5962,11 +5980,11 @@ class Janela(QMainWindow):
         m = m or self._modelo_de(d)
         aj = self._ajuste_fino(d)
         amp, ref = self._amplitude(d)
-        saida = []
+        saida, ordem = [], [""] * len(m.emendas) if d.eh_musica() else m.saltos()
         for i, e in enumerate(m.emendas):
             nivel = emendas.nivel_da_emenda(m, i, amp, ref) if amp is not None else None
             saida.append({"t": e.t + aj, "silencio": e.silencio, "remocao": e.remocao, "nivel": nivel,
-                          "som": emendas.classificar_nivel(nivel)})
+                          "som": emendas.classificar_nivel(nivel), "ordem": ordem[i]})
         return saida
 
     def _atualizar_painel_emendas(self, selecionar=None):
@@ -5984,13 +6002,18 @@ class Janela(QMainWindow):
                 som_longo = tr("SOM ALTO (pode cortar fala)") if e["som"] == "alto" else som
                 com_original = d is not None and core.preenche_com_original(d, self.film)      # 1.6.8
                 efeito = "− " + tr("Dublagem")
-                if quantia > 0:
+                if e["ordem"]:                              # 1.8.5: uma cena em outra ordem
+                    efeito = "⇄ " + tr("outra ordem")
+                    texto = tr("a dublagem volta %.1f s (a cena está em outra ordem na dublagem)") % -e["remocao"] \
+                        if e["ordem"] == "volta" else \
+                        tr("a dublagem avança %.1f s (a cena está em outra ordem na dublagem)") % e["remocao"]
+                elif quantia > 0:
                     efeito = "+ " + (tr("original") if com_original else tr("silêncio"))
                     texto = tr("entra o áudio original (a dublagem não tem esse pedaço)") if com_original else \
                         tr("entra silêncio (a dublagem não tem esse pedaço)")
                 else:
                     texto = tr("sai um pedaço da dublagem (não existe no filme)")
-                for c, v in enumerate((str(i + 1), fmt_tempo_ms(e["t"]), fmt_quantia(quantia), som, efeito)):
+                for c, v in enumerate((str(i + 1), fmt_tempo_ms(e["t"]), fmt_emenda(e), som, efeito)):
                     it = QTableWidgetItem(v)
                     it.setToolTip({3: som_longo, 4: texto}.get(c, v))
                     if c == 3 and e["som"] == "alto":
@@ -6008,7 +6031,7 @@ class Janela(QMainWindow):
                                             "quanto silêncio entra (ou sai da dublagem) a partir daquele ponto."))
             else:
                 total_sil = sum(e["silencio"] for e in lista)
-                total_rem = sum(e["remocao"] for e in lista)
+                total_rem = sum(e["remocao"] for e in lista if not e["ordem"])
                 ui_curto(self.lbl_emendas, "%d · +%.2f s · −%.2f s" % (len(lista), total_sil, total_rem),
                          tr("Emendas: %d. Silêncio inserido: %.2f s. Removido da dublagem: %.2f s. "
                                             "Arraste as linhas vermelhas na onda, ou escolha uma na lista.")
@@ -7547,7 +7570,26 @@ def autoteste(destino=None):
         assert [round(t["atraso"], 2) for t in tr_] == [0.0, 20.0], tr_
         t, delta = im.ponto_da_emenda(x.F, x.lf, x.tf, x.gi, x.Dg, x.ldg, x.tau, tr_[0], tr_[1])
         assert abs(t - 40.0) < 1e-6 and abs(delta - 20.0) < 1e-6, (t, delta)
-        return "cena extra de 20 s achada em %.2f s" % t
+        # 1.8.5: uma cena que mudou de lugar (o quadro 80 a 159 vem depois do 320 na dublagem) e a montagem dela
+        D2 = F[np.r_[0:80, 160:320, 80:160, 320:480]]
+        y = im.Imagens(tf, F, lf, tf, D2, lf, None, "igual", 1.0, 0.5, None, None)
+        g = (y.F, y.lf, y.tf, y.gi, y.Dg, y.ldg, y.tau)
+        L, vivo = im.colunas([0.0, 20.0, -40.0], 0.0)
+        ts = im.conferir_ordem(im.trechos_do_caminho(im.caminho(y.F, y.lf, y.gi, y.Dg, y.ldg, L, vivo, y.tau), L, y.F,
+                                                     y.lf, y.gi, y.Dg, y.ldg, y.tau), y.lf, y.tf)
+        ped = im.pedacos_dos_trechos(ts, [im.emenda(*g, A, B) for A, B in zip(ts, ts[1:])], 120.0, 120.0)
+        assert [[round(v, 2) for v in p] for p in ped] == [[0.0, 20.0, 0.0], [20.0, 40.0, 60.0], [40.0, 80.0, 20.0],
+                                                           [80.0, 120.0, 80.0]], ped
+        x_, pos, saida = np.arange(1200, dtype="<f4").tobytes(), [0], []
+
+        def ler(n):
+            b = x_[pos[0]:pos[0] + n]
+            pos[0] += len(b)
+            return b
+        core.MontadorPedacos(core.plano_de_pedacos(ped, 1.0, 10), 1, 10, ler, lambda v: saida.append(v[:, 0].copy())).executar()
+        saida = np.concatenate(saida)
+        assert len(saida) == 1200 and saida[300] == 700 and saida[600] == 400 and saida[1000] == 1000
+        return "cena extra de 20 s achada em %.2f s; uma cena em outra ordem no lugar" % t
 
     def album():
         """1.8: o album: faixas seguidas no album e no video viram um pedaco so; cada musica e achada no video."""

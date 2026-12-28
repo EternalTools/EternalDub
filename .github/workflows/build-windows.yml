@@ -2,12 +2,12 @@
 #
 # Como usar (sem programar): na pagina do projeto, aba "Actions" > "Gerar EternalDub.exe" > "Run workflow".
 # Quando terminar (uns 5 minutos), baixe o arquivo em "Artifacts" no fim da pagina da execucao.
-# Tambem roda sozinho quando voce publica uma versao com uma tag "v..." (ex.: v1.3): o zip vai para a
+# Tambem roda sozinho quando voce publica uma versao com uma tag "v..." (ex.: v1.6): o zip vai para a
 # pagina de Releases.
 #
 # How to use (no programming): on the project page, "Actions" tab > "Gerar EternalDub.exe" > "Run workflow".
 # When it finishes (about 5 minutes), download the file under "Artifacts" at the bottom of the run page.
-# It also runs by itself when you publish a version with a "v..." tag (e.g. v1.3): the zip goes to Releases.
+# It also runs by itself when you publish a version with a "v..." tag (e.g. v1.6): the zip goes to Releases.
 name: Gerar EternalDub.exe
 
 on:
@@ -36,14 +36,14 @@ jobs:
         run: python -m pip install --upgrade pip pyinstaller -r requirements.txt
 
       - name: Testes (os que nao precisam de FFmpeg)
-        run: python -m unittest tests.test_emendas tests.test_idiomas -v
+        run: python -m unittest tests.test_emendas tests.test_idiomas tests.test_musica.TestMedicao tests.test_ordem.TestStreamhash tests.test_fita.TestFitaNumerica tests.test_alinhamento tests.test_micro.TestTrechoCurtoDeslocado tests.test_micro.TestPedacosComMicro tests.test_proporcao.TestNormalizar tests.test_camadas.TestAchar tests.test_camadas.TestSepararEMisturar tests.test_camadas.TestEscolhas tests.test_fluxo tests.test_mpls.TestLer tests.test_mpls.TestStreamhash tests.test_mpls.TestISO tests.test_exportar.TestFormato tests.test_original.TestBandas tests.test_original.TestProjeto tests.test_original.TestFaixaDoOriginal tests.test_video_emendas.TestDividir tests.test_legendas.TestSrt tests.test_legendas.TestRegra tests.test_legendas.TestPgs tests.test_show.TestTextos tests.test_show.TestProva tests.test_tom.TestJanelasDoTom tests.test_album.TestOrdem tests.test_album.TestJuntarPedacos tests.test_album.TestTocadorPorPedaco tests.test_album.TestEmendasPorPedaco tests.test_album.TestCapitulos tests.test_album.TestVideoLongo tests.test_onda_mapa.TestAfinarPelaOnda tests.test_onda_mapa.TestCaminhoNaFaixa tests.test_onda_mapa.TestProporcoes tests.test_mpls.TestListaComProgresso tests.test_imagem.TestCaminho tests.test_outra_ordem.TestMapa tests.test_outra_ordem.TestEmendas tests.test_outra_ordem.TestMontagem -v
 
       - name: Gerar o programa
         env:
           ETERNALDUB_UM_ARQUIVO: ${{ matrix.modo == 'arquivo' && '1' || '0' }}
         run: python -m PyInstaller EternalDub.spec --noconfirm --clean
 
-      - name: Autoteste do .exe (abre a janela, confere idiomas, emendas e Qt)
+      - name: Autoteste do .exe (abre a janela, confere idiomas, emendas, musica, fluxos, master, alinhamento, Blu-ray e Qt)
         shell: pwsh
         run: |
           $exe = if ("${{ matrix.modo }}" -eq "arquivo") { "dist\EternalDub.exe" } else { "dist\EternalDub\EternalDub.exe" }

@@ -1,5 +1,39 @@
 # Novidades / Changelog
 
+## 1.8.5
+
+**Português**
+
+Retorno do gatsuslayer no issue #1: com um Blu-ray e um VHS em espanhol "bem diferentes", partes continuavam fora de sincronia depois da sincronia por trechos. Reproduzido com filmes sintéticos; a causa no filme dele ainda não foi confirmada. A 1.8.4 falhava em três casos de edições diferentes:
+
+- **Cena trocada** (o filme tem uma cena e a dublagem, outra no lugar). A emenda só descontava a diferença de duração, e o resto da cena errada tocava por cima: com 40 s no filme e 30 s na dublagem, 30 s fora. Agora uma parte do filme entre dois trechos pode não ser de nenhum dos lados (`EternalDub_imagem.emenda`): a dublagem para e entra o áudio original. Só com prova; telas pretas e fades não contam.
+- **Cenas em outra ordem.** A dublagem só andava para a frente: uma cena de 60 s que mudou de lugar deixava 340 s de um filme de 15 min sem dublagem. Agora ela volta ou avança para buscar cada cena (`conferir_ordem`): a sequência principal é a maior em que a dublagem anda para a frente; uma cena fora dela precisa de 8 s de quadros bons, 70% de densidade e uma dublagem que não toque em outro trecho. Um plano repetido (um flashback) não vira cena movida, e também não empurra mais o que vem depois.
+- **VHS em tela cheia com o recorte andando** (pan&scan). Só o meio da imagem widescreen era comparado. Agora, se casar 15% mais amostras, o recorte é procurado em 7 posições.
+- **Montagem** (`MontadorPedacos`). A dublagem continua decodificada uma vez só; as amostras que um pedaço mais adiante vai pedir de volta ficam num arquivo temporário quando passam. O resultado é exato, amostra por amostra; sem cenas fora de ordem, nada muda.
+- **Prévia.** Pedaços longe um do outro na dublagem viram leituras separadas: ouvir uma emenda dessas não espera a dublagem inteira.
+- **Aba Emendas.** Essas emendas aparecem com ⇄ e o salto em segundos. Dá para mover, remover e deslocar como as outras (a quantia fica travada). O Registro diz quantas cenas estão em outra ordem e quantos pontos têm cenas diferentes; "removida no total" conta só o que não toca em lugar nenhum.
+- **Quadro exato** das emendas em que a dublagem salta: sai da sequência do filme (`EternalDub_video.refinar_no_filme`).
+- Corrigido: um tempo como 119,96 s aparecia como "1:60.0" no Registro.
+- Resultados com vídeos sintéticos de 5 min (16:9 × 4:3, 0,3% mais lento, outro idioma; uma cena de 40 s em outra ordem e uma cena de 30 s trocada por outra de 12 s): recorte no meio, erro mediano 7 ms (máx. 21); recorte andando, 18 ms (máx. 54); nenhum trecho sem dublagem e 0,2 s da cena errada. Só o mapa pela imagem da 1.8.4, no mesmo teste: 80 a 96 s sem dublagem e 12 s da cena errada; com o recorte andando, mais 32 s fora do lugar.
+- Limites: precisa de vídeo nos dois (ou de um vídeo de referência). Uma cena trocada por outra exatamente da mesma duração, uma troca com menos de uns 3 s de dublagem e uma cena movida com menos de 8 s não são achadas.
+- Testes: 412 (eram 400): `tests/test_outra_ordem.py` e um da janela. O autoteste do `.exe` confere uma cena em outra ordem e a montagem dela.
+
+**English**
+
+Feedback from gatsuslayer on issue #1: with a Blu-ray and a "quite different" Spanish VHS, parts stayed out of sync after section sync. Reproduced with synthetic movies; the cause in his movie is not confirmed yet. 1.8.4 failed in three cases of different editions:
+
+- **Replaced scene** (the movie has one scene and the dub, another in its place). The splice only discounted the difference in length, and the rest of the wrong scene played over it: with 40 s in the movie and 30 s in the dub, 30 s were off. Now a part of the movie between two sections can belong to neither side (`EternalDub_imagem.emenda`): the dub stops and the original audio goes in. Only with proof; black screens and fades don't count.
+- **Scenes in a different order.** The dub only moved forward: a 60 s scene that changed place left 340 s of a 15-min movie without the dub. Now it goes back or jumps ahead to get each scene (`conferir_ordem`): the main sequence is the largest one in which the dub moves forward; a scene outside it needs 8 s of good frames, 70% density and a dub that isn't used in another section. A repeated shot (a flashback) doesn't become a moved scene, and no longer pushes away what comes after it.
+- **Full-screen VHS with a moving crop** (pan&scan). Only the middle of the widescreen picture was compared. Now, if it matches 15% more samples, the crop is searched in 7 positions.
+- **Muxing** (`MontadorPedacos`). The dub is still decoded only once; the samples a later piece will ask for again are kept in a temporary file as they go by. The result is sample-exact; without scenes out of order, nothing changes.
+- **Preview.** Pieces far apart in the dub become separate reads: listening to one of these splices doesn't wait for the whole dub.
+- **Splices tab.** These splices show ⇄ and the jump in seconds. They can be moved, removed and shifted like the others (the amount is locked). The Log says how many scenes are in a different order and how many places have different scenes; "removed in total" only counts what plays nowhere.
+- **Exact frame** of the splices where the dub jumps: taken from the movie's own sequence (`EternalDub_video.refinar_no_filme`).
+- Fixed: a time such as 119.96 s showed as "1:60.0" in the Log.
+- Results with 5-min synthetic videos (16:9 × 4:3, 0.3% slower, another language; a 40 s scene in a different order and a 30 s scene replaced by a 12 s one): crop in the middle, median error 7 ms (max 21); moving crop, 18 ms (max 54); no stretch without the dub and 0.2 s of the wrong scene. 1.8.4's picture map alone, on the same test: 80 to 96 s without the dub and 12 s of the wrong scene; with the moving crop, another 32 s out of place.
+- Limits: it needs video in both (or a reference video). A scene replaced by another of exactly the same length, a replacement with less than about 3 s of dub and a moved scene shorter than 8 s are not found.
+- Tests: 412 (were 400): `tests/test_outra_ordem.py` and one for the window. The `.exe` self-test checks a scene in a different order and its muxing.
+
 ## 1.8.4
 
 **Português**

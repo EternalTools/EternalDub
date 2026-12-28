@@ -1275,8 +1275,18 @@
   "Nenhum trecho da imagem da dublagem foi achado no filme.": "Aucune section de l'image du doublage n'a été trouvée dans le film.",
   "Não deu para ler a imagem de %s.": "Impossible de lire l'image de %s.",
   "   proporções diferentes: a imagem é comparada como %s.": "   proportions différentes : l'image est comparée en %s.",
-  "pan&scan (o meio da imagem mais larga)": "pan&scan (le milieu de l'image la plus large)",
   "open matte (sem o alto e o baixo da imagem mais alta)": "open matte (sans le haut et le bas de l'image la plus haute)",
-  "   velocidade afinada nos quadros: x%.6f -> x%.6f.": "   vitesse affinée sur les images : x%.6f -> x%.6f."
+  "   velocidade afinada nos quadros: x%.6f -> x%.6f.": "   vitesse affinée sur les images : x%.6f -> x%.6f.",
+  "Cenas em outra ordem na dublagem: %d": "Scènes dans un autre ordre dans le doublage : %d",
+  "Pontos com cenas diferentes no filme e na dublagem: %d": "Endroits avec des scènes différentes dans le film et dans le doublage : %d",
+  "outra ordem": "autre ordre",
+  "   emenda em %s: a dublagem volta %.1f s (a cena está em outra ordem na dublagem)": "   jonction à %s : le doublage revient de %.1f s en arrière (la scène est dans un autre ordre dans le doublage)",
+  "   emenda em %s: a dublagem avança %.1f s (a cena está em outra ordem na dublagem)": "   jonction à %s : le doublage avance de %.1f s (la scène est dans un autre ordre dans le doublage)",
+  "a dublagem volta %.1f s (a cena está em outra ordem na dublagem)": "le doublage revient de %.1f s en arrière (la scène est dans un autre ordre dans le doublage)",
+  "a dublagem avança %.1f s (a cena está em outra ordem na dublagem)": "le doublage avance de %.1f s (la scène est dans un autre ordre dans le doublage)",
+  "   %d cena(s) em outra ordem na dublagem: cada uma vai para o lugar dela no filme.": "   %d scène(s) dans un autre ordre dans le doublage : chacune va à sa place dans le film.",
+  "   %d ponto(s) em que o filme e a dublagem têm cenas diferentes: ali a dublagem não entra.": "   %d endroit(s) où le film et le doublage ont des scènes différentes : le doublage n'y entre pas.",
+  "pan&scan (um pedaço da imagem mais larga)": "pan&scan (une partie de l'image la plus large)",
+  "   o recorte é procurado em %d posições, da esquerda à direita (num pan&scan ele segue a cena).": "   le recadrage est cherché dans %d positions, de gauche à droite (dans un pan&scan, il suit la scène)."
  }
 }

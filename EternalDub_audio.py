@@ -27,10 +27,11 @@ import EternalDub_core as core
 import EternalDub_musica as musica
 from EternalDub_i18n import tr
 
-VERSAO_AUDIO = "1.8.4"
+VERSAO_AUDIO = "1.8.5"
 
 SR_PREVIA = 48000        # taxa da previa (mono, float32 -> 16 bits ao tocar)
 PRE_ROLL = 0.3           # s lidos antes do ponto de partida (o filtro de velocidade aquece; a busca perde um quadro)
+LONGE_S = 30.0           # 1.8.5: pedacos mais longe que isto um do outro na dublagem: outra leitura, pulando direto
 BLOCO_S = 0.25           # s por bloco entregue a quem esta tocando
 MODOS = ("dub", "filme", "mix")
 
@@ -80,6 +81,54 @@ def para_pcm16_estereo(x, ganho=1.0):
     y = np.clip(np.asarray(x, dtype=np.float32) * float(ganho), -1.0, 1.0)
     s = (y * 32767.0).astype("<i2")
     return np.repeat(s, 2).tobytes()
+
+
+class _FonteDaDub:
+    """A dublagem lida em uma ou mais partes [(comeco (s, tempo original), amostras)], entregues em sequencia."""
+
+    def __init__(self, previa, partes, sr, filtro):
+        self.previa, self.partes, self.sr, self.filtro = previa, list(partes), sr, filtro
+        self.uma_so = len(self.partes) == 1
+        self.dec, self.resta = None, 0
+        self._abrir()
+
+    def _abrir(self):
+        pv, d = self.previa, self.previa.dub
+        ss, n = self.partes.pop(0)
+        self.fechar()
+        self.dec = _Processo(comando_dublagem(pv.ferr, d.arquivo, d.faixa, ss, d.atempo, self.sr, self.filtro), pv.cancelar)
+        self.resta = 4 * n
+        try:
+            _, C, bits = core._cabecalho_wav(self.dec.p.stdout)
+        except RuntimeError as e:
+            if pv.cancelar.is_set():
+                raise core.Cancelado()
+            raise RuntimeError(str(e) + "\n" + self.dec.texto_do_erro())
+        if bits != 32 or C != 1:
+            raise RuntimeError(tr("O FFmpeg não entregou o áudio da dublagem."))
+
+    def ler(self, nb):
+        if self.uma_so:                              # (uma leitura so: ate o fim da dublagem, como sempre)
+            return self.dec.p.stdout.read(nb)
+        if self.resta <= 0:
+            if not self.partes:
+                return b""
+            self._abrir()
+        dados = self.dec.p.stdout.read(min(nb, self.resta))
+        if not dados and self.partes:                # a dublagem acabou antes do fim desta parte: silencio no lugar
+            if self.previa.cancelar.is_set():
+                raise core.Cancelado()
+            dados = bytes(min(nb, self.resta))
+        self.resta -= len(dados)
+        return dados
+
+    def texto_do_erro(self):
+        return self.dec.texto_do_erro() if self.dec is not None else ""
+
+    def fechar(self):
+        if self.dec is not None:
+            self.dec.fechar()
+            self.dec = None
 
 
 class _Processo:
@@ -318,19 +367,8 @@ class Previa:
             elif self.original is not None:                  # 1.6.8: o original onde a dublagem nao tem som
                 dec = self._com_original(P, base, sr, atempo_ef, filtro, ganho, sair, w1 - w0)
             elif P:
-                pre = min(base, int(round(PRE_ROLL * sr)))   # comeca um pouco antes: o filtro de velocidade aquece
-                P = [[o0, o1, i0 + pre] for o0, o1, i0 in P]
-                dec = _Processo(comando_dublagem(self.ferr, d.arquivo, d.faixa, (base - pre) / sr * atempo_ef,
-                                                 d.atempo, sr, filtro), self.cancelar)
-                try:
-                    _, C, bits = core._cabecalho_wav(dec.p.stdout)
-                except RuntimeError as e:
-                    if self.cancelar.is_set():
-                        raise core.Cancelado()
-                    raise RuntimeError(str(e) + "\n" + dec.texto_do_erro())
-                if bits != 32 or C != 1:
-                    raise RuntimeError(tr("O FFmpeg não entregou o áudio da dublagem."))
-                core.MontadorPedacos(P, 1, sr, dec.p.stdout.read, lambda arr: sair(arr[:, 0]),
+                P, dec = self._fonte_da_dub(P, base, sr, atempo_ef, filtro)
+                core.MontadorPedacos(P, 1, sr, dec.ler, lambda arr: sair(arr[:, 0]),
                                      self.cancelar, bloco=int(BLOCO_S * sr), ganho=ganho).executar()
             while mix and self.entregues < self.total:         # a dublagem acabou antes: segue so o filme
                 n = min(int(BLOCO_S * sr), self.total - self.entregues)
@@ -343,6 +381,29 @@ class Previa:
         finally:
             if dec is not None:
                 dec.fechar()
+
+    def _fonte_da_dub(self, P, base, sr, atempo_ef, filtro):
+        """
+        (plano, fonte) da dublagem na janela: a fonte entrega as amostras (mono, float32) que o MontadorPedacos le em
+        sequencia. 1.8.5: pedacos longe um do outro na dublagem (uma cena em outra ordem) viram leituras separadas,
+        cada uma pulando direto para o lugar dela, emendadas numa entrada so.
+        """
+        F, grupos = max(1, int(round(0.008 * sr))), []
+        for o0, o1, i0 in P:
+            fim = i0 + (o1 - o0) + F
+            if grupos and grupos[-1]["fim"] - F - sr // 20 <= i0 <= grupos[-1]["fim"] + LONGE_S * sr:
+                grupos[-1]["fim"] = max(grupos[-1]["fim"], fim)
+            else:
+                grupos.append({"ini": i0, "fim": fim, "pedacos": []})
+            grupos[-1]["pedacos"].append([o0, o1, i0])
+        novo, partes, desloc = [], [], 0
+        for g in grupos:
+            ini = base + g["ini"]
+            pre = min(max(0, ini), int(round(PRE_ROLL * sr)))    # um pouco antes: o filtro de velocidade aquece
+            novo += [[o0, o1, desloc + pre + i0 - g["ini"]] for o0, o1, i0 in g["pedacos"]]
+            partes.append(((ini - pre) / sr * atempo_ef, pre + g["fim"] - g["ini"]))
+            desloc += partes[-1][1]
+        return novo, _FonteDaDub(self, partes, sr, filtro)
 
     def _com_original(self, P, base, sr, atempo_ef, filtro, ganho, sair, n_total):
         """
@@ -359,21 +420,9 @@ class Previa:
         try:
             if int(round(pre_o * sr)):
                 fonte.ler(int(round(pre_o * sr)))
-            pre_dub = 0
             if P:
-                pre_dub = min(base, int(round(PRE_ROLL * sr)))
-                P = [[o0, o1, i0 + pre_dub] for o0, o1, i0 in P]
-                dec = _Processo(comando_dublagem(self.ferr, d.arquivo, d.faixa, (base - pre_dub) / sr * atempo_ef,
-                                                 d.atempo, sr, filtro), self.cancelar)
-                try:
-                    _, C, bits = core._cabecalho_wav(dec.p.stdout)
-                except RuntimeError as e:
-                    if self.cancelar.is_set():
-                        raise core.Cancelado()
-                    raise RuntimeError(str(e) + "\n" + dec.texto_do_erro())
-                if bits != 32 or C != 1:
-                    raise RuntimeError(tr("O FFmpeg não entregou o áudio da dublagem."))
-                ler = dec.p.stdout.read
+                P, dec = self._fonte_da_dub(P, base, sr, atempo_ef, filtro)
+                ler = dec.ler
             else:
                 ler = (lambda n: b"")
             pre = core.Preenchedor(fonte, 10.0 ** (float(g_db) / 20.0))

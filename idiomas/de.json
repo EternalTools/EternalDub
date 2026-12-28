@@ -1275,8 +1275,18 @@
   "Nenhum trecho da imagem da dublagem foi achado no filme.": "Kein Abschnitt des Bildes der Synchronfassung wurde im Film gefunden.",
   "Não deu para ler a imagem de %s.": "Das Bild von %s konnte nicht gelesen werden.",
   "   proporções diferentes: a imagem é comparada como %s.": "   unterschiedliche Seitenverhältnisse: das Bild wird als %s verglichen.",
-  "pan&scan (o meio da imagem mais larga)": "Pan&Scan (die Mitte des breiteren Bildes)",
   "open matte (sem o alto e o baixo da imagem mais alta)": "Open Matte (ohne oben und unten des höheren Bildes)",
-  "   velocidade afinada nos quadros: x%.6f -> x%.6f.": "   Geschwindigkeit an den Bildern verfeinert: x%.6f -> x%.6f."
+  "   velocidade afinada nos quadros: x%.6f -> x%.6f.": "   Geschwindigkeit an den Bildern verfeinert: x%.6f -> x%.6f.",
+  "Cenas em outra ordem na dublagem: %d": "Szenen in anderer Reihenfolge in der Synchronspur: %d",
+  "Pontos com cenas diferentes no filme e na dublagem: %d": "Stellen mit unterschiedlichen Szenen im Film und in der Synchronspur: %d",
+  "outra ordem": "andere Reihenfolge",
+  "   emenda em %s: a dublagem volta %.1f s (a cena está em outra ordem na dublagem)": "   Schnittpunkt bei %s: Die Synchronspur springt %.1f s zurück (die Szene hat dort eine andere Reihenfolge)",
+  "   emenda em %s: a dublagem avança %.1f s (a cena está em outra ordem na dublagem)": "   Schnittpunkt bei %s: Die Synchronspur springt %.1f s vor (die Szene hat dort eine andere Reihenfolge)",
+  "a dublagem volta %.1f s (a cena está em outra ordem na dublagem)": "Die Synchronspur springt %.1f s zurück (die Szene hat dort eine andere Reihenfolge)",
+  "a dublagem avança %.1f s (a cena está em outra ordem na dublagem)": "Die Synchronspur springt %.1f s vor (die Szene hat dort eine andere Reihenfolge)",
+  "   %d cena(s) em outra ordem na dublagem: cada uma vai para o lugar dela no filme.": "   %d Szene(n) in anderer Reihenfolge in der Synchronspur: Jede kommt an ihre Stelle im Film.",
+  "   %d ponto(s) em que o filme e a dublagem têm cenas diferentes: ali a dublagem não entra.": "   %d Stelle(n), an denen Film und Synchronspur unterschiedliche Szenen haben: Dort bleibt die Synchronspur weg.",
+  "pan&scan (um pedaço da imagem mais larga)": "Pan&Scan (ein Teil des breiteren Bildes)",
+  "   o recorte é procurado em %d posições, da esquerda à direita (num pan&scan ele segue a cena).": "   Der Ausschnitt wird an %d Positionen gesucht, von links nach rechts (bei Pan&Scan folgt er der Szene)."
  }
 }
