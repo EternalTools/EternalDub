@@ -62,6 +62,7 @@ class TestLPCM(unittest.TestCase):
         sinais.codificar(self.wav, vob, *opc_lpcm, "-f", "vob")
         flac = os.path.join(self.pasta, nome + ".flac")
         sinais.codificar(self.wav, flac, *opc_flac)
+        inteira = amostras(flac, 0)
         for atraso in (0, 250, -300, -1234):
             ref = amostras(self.gerar(flac, atraso, "%s_flac_%d" % (nome, atraso)), 1)
             saida = self.gerar(vob, atraso, "%s_lpcm_%d" % (nome, atraso))
@@ -71,7 +72,17 @@ class TestLPCM(unittest.TestCase):
             a = amostras(saida, 1)
             n = min(len(a), len(ref))
             self.assertGreater(n, 48000 * 6)
-            self.assertTrue(np.array_equal(a[:n], ref[:n]),
+            # 1.8.5: com atraso negativo, a copia so corta entre blocos de audio: os primeiros milissegundos podem ficar em
+            # silencio, e onde o som comeca depende do tamanho do bloco. O FFmpeg de dezembro de 2026 passou a comecar o
+            # LPCM antes do FLAC (perde menos). O que NAO pode mudar: cada amostra que existe esta no lugar exato dela.
+            desloc = atraso * 48
+            comeca = [int(np.argmax(y != 0)) for y in (a, ref)]
+            for y, c in zip((a, ref), comeca):
+                self.assertLess(c - max(0, desloc), 48 * 100, "%s, atraso %d ms: comeca tarde demais" % (nome, atraso))
+                self.assertTrue(np.array_equal(y[c:n], inteira[c - desloc:n - desloc]),
+                                "%s, atraso %d ms: as amostras não estão no lugar exato" % (nome, atraso))
+            c = max(comeca)
+            self.assertTrue(np.array_equal(a[c:n], ref[c:n]),
                             "%s, atraso %d ms: não ficou igual à mesma dublagem em FLAC" % (nome, atraso))
 
     def test_dublagem_lpcm_16_bits(self):
