@@ -152,8 +152,10 @@ class TestLer(unittest.TestCase):
             self.assertMesmoArquivo(mp.nome_sugerido(disco, "00004", preferida), self.tmp / "MEU DISCO - 00004.mkv")
 
     def test_nome_de_disco_com_caracteres_proibidos(self):
-        raiz = disco_de_mentira(self.tmp / "Show: Ao Vivo?")
-        disco, _ = self.abrir(raiz)
+        # (o nome vem da pasta, do titulo do disco ou do rotulo da ISO; a pasta em si nao pode ter esses caracteres no
+        # Windows, entao aqui o nome e trocado depois de abrir)
+        disco, _ = self.abrir()
+        disco.nome = "Show: Ao Vivo?"
         nome = os.path.basename(mp.nome_sugerido(disco, "00000"))
         self.assertEqual(nome, "Show Ao Vivo - 00000.mkv")
 
